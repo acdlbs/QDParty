@@ -160,6 +160,7 @@ Hazards::Report Hazards::report(double now, uint32_t level, Enemies& enemies) {
             if (kind != HazardSpawn::Prop::Amount) return;
             const auto name = plain(p->GetName());
             std::erase_if(s.props, [&](const auto& x) { return x.name == name; });
+            addEffects(s.effects, qdp::effectsOf(o, p->GetName().c_str()));
             HazardSpawn::Prop d; d.name = name; d.kind = kind; d.vec.x = std::clamp(*damageAmount(p, o), 0.f, 10'000.f);
             if (name.size() <= 60) s.props.insert(s.props.begin(), d); // first, so that it always fits
         });
@@ -187,6 +188,10 @@ Hazards::Report Hazards::report(double now, uint32_t level, Enemies& enemies) {
     return out;
 }
 
+const std::vector<Effect>* Hazards::effectsOf(UObject* o) {
+    if (active) for (auto& [id, c] : active->copies) if (c.actor.Get() == o) return &c.spawn.effects;
+    return nullptr;
+}
 void Hazards::receive(const HazardSpawn& s) { if (copies.size() < 200) { auto& c = copies[s.id]; c.spawn = s; c.place.push({s.sent, s.pos, {}, s.rot.y}); c.turn.push({s.sent, {s.rot.x, 0, s.rot.z}, {}, 0}); } }
 void Hazards::receive(const HazardStates& b) { for (const auto& s : b.hazards) if (const auto c = copies.find(s.id); c != copies.end()) { c->second.place.push({b.sent, s.pos, {}, s.rot.y}); c->second.turn.push({b.sent, {s.rot.x, 0, s.rot.z}, {}, 0}); } }
 void Hazards::receive(const HazardEnd& e) { if (const auto c = copies.find(e.id); c != copies.end()) c->second.end = e.sent; }
@@ -261,7 +266,10 @@ void Rules::start(bool host) {
     static const FName hit(STR("TryApplyDamage"), FNAME_Add), lose(STR("DamageHP"), FNAME_Add), rested(STR("PlayerRested"), FNAME_Add), left(STR("PlayerTeleportedOutOfBossArena"), FNAME_Add),
         pause(STR("SetPauseTimeDilation"), FNAME_Add), pauseEnemies(STR("SetPausedEnemyTimeDilation"), FNAME_Add),
         wake(STR("ActivateEnemy"), FNAME_Add), switchOn(STR("Activate"), FNAME_Add),
-        die(STR("Kill"), FNAME_Add), reward(STR("AddXP"), FNAME_Add), even(STR("EqualizeHP"), FNAME_Add);
+        die(STR("Kill"), FNAME_Add), reward(STR("AddXP"), FNAME_Add), even(STR("EqualizeHP"), FNAME_Add),
+        fight(STR("StartFight"), FNAME_Add), bridge(STR("BndEvt__JosamiLord_Spawner_BridgeCenterTrigger_K2Node_ComponentBoundEvent_0_ActorBeginOverlapSignature__DelegateSignature"), FNAME_Add),
+        book(STR("CustomEvent_0"), FNAME_Add), shield(STR("SpecialShieldBreak"), FNAME_Add), affect(STR("ApplyStatusEffectsFromDamageTick"), FNAME_Add),
+        scene(STR("BeginCutscene"), FNAME_Add), counted(STR("Enemy Took Hit"), FNAME_Add);
     Hook::RegisterProcessLocalScriptFunctionPreCallback([](auto&, UObject* self, FFrame& frame, void*) {
         Rules* r = active;
         UFunction* f = frame.Node();
@@ -274,22 +282,75 @@ void Rules::start(bool host) {
             if (!r->resting && by && by->GetClassPrivate()->GetName().find(STR("Checkpoint")) != StringType::npos) { r->restAsked = true; ++r->restsHeld; frame.Code() = nothing; }
             return;
         }
-        if (name == die) { // the experience goes to whom the enemy was fighting, which may be a teammate's stand-in
+        if (name == counted) { if (Enemies::telling) frame.Code() = nothing; return; } // charges the local player's weapon
+        if (name == affect) {
+            UObject* me = r->player.Get();
+            if (!me || self->GetClassPrivate() != me->GetClassPrivate()) return;
+            FProperty* p = f->FindProperty(FName(STR("Damage"), FNAME_Find));
+            if (!p || !frame.Locals() || p->GetClass().GetName() != STR("StructProperty")) return;
+            const uint8_t* at = frame.Locals() + p->GetOffset_Internal();
+            for (auto* out = frame.OutParms(); out; out = out->NextOutParm) if (out->Property == p) at = out->PropAddr;
+            const auto own = effectsIn(at, static_cast<FStructProperty*>(p)->GetStruct());
+            if (self != me) { // a teammate's body: poison and the rest belong to the teammate
+                if (r->hosting && !own.empty() && r->onEffects) { ++r->effectsSent; r->onEffects(self, own); }
+                frame.Code() = nothing;
+                return;
+            }
+            if (r->hosting) return;
+            // A copy of the host's shot or puddle does what its class does; what the enemy added to it comes on top.
+            int steps = 0;
+            for (auto* by = frame.PreviousFrame(); by && steps < 8; by = by->PreviousFrame(), ++steps) {
+                const auto* more = Shots::effectsOf(by->Object());
+                if (!more) more = Hazards::effectsOf(by->Object());
+                if (!more) continue;
+                std::vector<Effect> missing;
+                for (const auto& e : *more) if (std::none_of(own.begin(), own.end(), [&](const Effect& x) { return x.kind == e.kind; })) missing.push_back(e);
+                if (!missing.empty()) { ++r->effectsAdded; giveEffects(me, missing); }
+                return;
+            }
+            return;
+        }
+        if (name == scene) {
+            const auto who = self->GetClassPrivate()->GetName();
+            if (r->passingOn || !r->onScene) return;
+            if (who == STR("RitualCutsceneManager_C")) r->onScene(Scene::Ritual);
+            else if (who == STR("Ending3CutsceneManager_C")) r->onScene(Scene::Banish);
+            else if (who == STR("Ending4CutsceneManager_C")) r->onScene(Scene::Eat);
+            return;
+        }
+        if (name == shield) {
+            if (!r->hosting && !r->passingOn && r->onWake && r->followsHost && r->followsHost(self)) if (UObject* s = objectProperty(self, STR("OwningSpawner"))) r->onWake(s, Wake::Shield);
+            return;
+        }
+        if (name == die) {
+            // A boss's end can be a next stage or one of several endings. The host's game decides which, and when.
+            UObject* mine = r->player.Get();
+            const auto* from = frame.PreviousFrame() ? frame.PreviousFrame()->Node() : nullptr;
+            if (!r->hosting && self != mine && from && from->GetNamePrivate() == hit && r->followsHost && r->followsHost(self) && Enemies::inBossFight(self)) { ++r->killsHeld; frame.Code() = nothing; return; } // the experience goes to whom the enemy was fighting, which may be a teammate's stand-in
             if (enemyClass() && self->IsA(enemyClass())) if (UObject* me = r->player.Get()) setObject(self, STR("TargetPlayer"), me);
             return;
         }
         if (name == even) { if (!r->hosting) frame.Code() = nothing; return; } // the host's numbers follow; here it would look like a hit
         if (name == reward) { ++(self == r->player.Get() ? r->rewards : r->rewardsLost); return; }
-        if (name == wake || name == switchOn) {
-            if (r->hosting || !r->onWake || !Enemies::isSpawner(self)) return;
+        if (name == wake || name == switchOn || name == fight || name == bridge || name == book) {
+            if (r->passingOn || !r->onWake || !Enemies::isSpawner(self)) return;
+            if (name == book && self->GetClassPrivate()->GetName() != STR("Necronomicon_Boss_Spawner_C")) return;
+            // Joined, anything that wakes an enemy matters; the host's own game only has to tell of bosses.
+            if (r->hosting && (name == wake || !Enemies::isBoss(self))) return;
             if (name == switchOn) { // not when loading puts back what was on before
                 FProperty* p = f->FindProperty(FName(STR("ActivateByLoad"), FNAME_Find));
                 if (!p || !frame.Locals() || *(frame.Locals() + p->GetOffset_Internal())) return;
             }
-            // One spawner starting another, such as a dragon's its rider's: that happens in the host's game by itself.
+            if (FProperty* p = name == fight || name == bridge ? f->FindProperty(FName(STR("OtherActor"), FNAME_Find)) : nullptr; p && frame.Locals())
+                if (*reinterpret_cast<UObject**>(frame.Locals() + p->GetOffset_Internal()) != r->player.Get()) return; // not this player walked in
+            // Only the first step is passed on: the others follow from it in every game by themselves.
+            for (auto* up = frame.PreviousFrame(); up; up = up->PreviousFrame()) {
+                const FName n = up->Node() ? up->Node()->GetNamePrivate() : FName();
+                if ((n == switchOn || n == fight || n == bridge || n == book) && Enemies::isSpawner(up->Object())) return;
+            }
             UObject* by = frame.PreviousFrame() ? frame.PreviousFrame()->Object() : nullptr;
-            if (by && Enemies::isSpawner(by) && (by != self || name == switchOn)) return;
-            r->onWake(self, name == switchOn);
+            if (by && by != self && Enemies::isSpawner(by)) return;
+            r->onWake(self, name == wake ? Wake::Enemy : name == switchOn ? Wake::Spawner : name == fight ? Wake::Fight : name == bridge ? Wake::Bridge : Wake::Book);
             return;
         }
         if (name == pause || name == pauseEnemies) { // menus and pickups stop time; nobody can stop it for the others
@@ -324,6 +385,21 @@ void Rules::start(bool host) {
             if (amount && *amount > 0) { *amount /= r->toughness; ++r->softened; }
         }
     }, o);
+}
+
+bool Rules::show(Scene::Kind kind) {
+    UObject* me = player.Get();
+    std::vector<UObject*> all;
+    UObjectGlobals::FindAllOf(kind == Scene::Ritual ? STR("SecretSkullRitual_BP_C") : STR("Sipeha_NPC_C"), all);
+    // Only for a player who is there too. Every part of the map exists all the time; one that is not shown lies at 0,0,0.
+    if (me) { const Vec3 at = toVec(static_cast<AActor*>(me)->K2_GetActorLocation()); std::erase_if(all, [&](UObject* o) { const Vec3 p = toVec(static_cast<AActor*>(o)->K2_GetActorLocation()); return p.length() < 1 || (p - at).length() > 6000; }); }
+    if (all.empty() || !me) return false;
+    passingOn = true;
+    const bool ok = kind == Scene::Ritual
+        ? Call(all[0], STR("BndEvt__SecretSkullRitual_BP_Sphere_K2Node_ComponentBoundEvent_0_ComponentBeginOverlapSignature__DelegateSignature")).set(STR("OtherActor"), me).run()
+        : Call(all[0], kind == Scene::Banish ? STR("Banish") : STR("Eat")).run();
+    passingOn = false;
+    return ok && objectProperty(me, STR("CurrentCutsceneManager"));
 }
 
 void Rules::stop() { active = nullptr; restAsked = false; toughness = 1; }

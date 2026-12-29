@@ -26,3 +26,17 @@ From the game's own class data and test runs with two copies of the game (see [`
 - The active save slot is the console variable `FS.SaveSlot`. With Steam running, saves are in a folder named after the
   Steam account; `GetSaveSlotName` includes it.
 - Opening a level again while it is still loading its parts can crash the engine.
+
+## Bosses, items and areas (2026-12-29)
+
+- A boss fight's start works once: the spawner's `Activate`, `StartFight` or trigger is behind a "do once". Called before
+  the boss itself is there, it is used up and the boss never wakes.
+- Some spawners make their boss only on `Activate`; others have it waiting.
+- Several bosses do not die at no health: they stay with `bDead` and `DeathIsSuspended` until a player uses them. Only
+  then does the spawner record the victory.
+- `FS_LevelManager` shows the parts of the map in the `FS_LevelList` of the area the player is in. All 50 parts exist all
+  the time; what is in a part that is not shown is at 0,0,0. The game's own teleport calls `RunPriorityLoad` with the new
+  area's list, then `ClearTriggerLevelLists`, and waits while `IsProcessingLevelChanges`. That can take over 12 s.
+- The engine's object list grows by a few entries almost every frame. A search spread over frames has to start again when
+  it reaches the end it had, not when it reaches the end there is now.
+- Asking an enemy `CanUseAttack` while it is still being set up crashes the game.

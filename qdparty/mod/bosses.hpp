@@ -17,6 +17,7 @@ public:
     void receive(const HazardEnd& e);
     void follow(Game& game, double now, double show, uint32_t level, Enemies& enemies); // joined, every frame
     static bool covers(RC::Unreal::UClass* c);
+    static const std::vector<Effect>* effectsOf(RC::Unreal::UObject* copy);
     int count = 0, failed = 0, removed = 0;
     std::string test(Game& game, double now, RC::Unreal::UObject* enemy, const std::string& cls, Vec3 at); // for tests: makes one
 private:
@@ -46,12 +47,15 @@ public:
     bool exact = false;                                           // set while passing on damage already divided
     std::function<bool(RC::Unreal::UObject* enemy)> followsHost;  // joined: is it the host's enemy?
     std::function<bool(Vec3 boss)> stillFought;                   // host: is a teammate still fighting there?
-    std::function<void(RC::Unreal::UObject* spawner, bool whole)> onWake; // joined: this player set off a trap or a boss
-    bool passingOn = false;
+    std::function<void(RC::Unreal::UObject* spawner, Wake::Kind kind)> onWake; // this player set off a trap or a boss
+    std::function<void(Scene::Kind)> onScene;                     // a cutscene of the story began here
+    std::function<void(RC::Unreal::UObject* body, const std::vector<Effect>&)> onEffects; // host: a hit on a teammate's body
+    bool passingOn = false;                                       // set while doing what another game began
+    bool show(Scene::Kind kind);                                  // begins such a cutscene
     bool restAsked = false;                                       // the game wanted every enemy back
     void bringSome(Enemies& enemies);                             // every frame
     void rest(Enemies& enemies);                                  // brings every enemy back
-    int hitsLeftToPlayers = 0, hitsLeftToHost = 0, softened = 0, restsHeld = 0, resetsHeld = 0, rewards = 0, rewardsLost = 0;
+    int effectsSent = 0, effectsAdded = 0, killsHeld = 0, hitsLeftToPlayers = 0, hitsLeftToHost = 0, softened = 0, restsHeld = 0, resetsHeld = 0, rewards = 0, rewardsLost = 0;
 private:
     static inline Rules* active = nullptr;
     bool hosting = false, hooked = false, resting = false;

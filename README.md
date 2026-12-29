@@ -4,9 +4,9 @@ Our own co-op mod for Queen's Domain, for up to four players. It is one mod, wri
 other co-op mod**: only the game and [UE4SS 4.0.0](https://github.com/UE4SS-RE/RE-UE4SS/releases/tag/v4.0.0), the
 loader that lets the game run mods.
 
-What it does now (version 0.8.0): players see each other, fight the same enemies in the same places, raise each other
-when one goes down, fight bosses, rest together and open doors for everyone, on a co-op save of its own. It has been tested with two copies of the game on one PC, not yet by
-two people on two PCs. [`qdparty/README.md`](qdparty/README.md) says exactly what was tested and what is missing.
+What it does now (version 0.9.0): players see each other, fight the same enemies and bosses in the same places, raise
+each other when one goes down, rest together, watch the big scenes together, and share doors, chests and items, on a
+co-op save of its own. It has been tested with two copies of the game on one PC, not yet by two people on two PCs. [`qdparty/README.md`](qdparty/README.md) says exactly what was tested and what is missing.
 
 ## Install
 

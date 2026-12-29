@@ -74,11 +74,15 @@ AActor* Game::pawn(double now) {
     return static_cast<AActor*>(objectProperty(pc, STR("Pawn")));
 }
 
-void Game::hurtLocalPlayer(double now, float amount) {
+bool Game::hurtLocalPlayer(double now, const Hurt& hurt) {
     AActor* p = pawn(now);
-    if (!Call(p, STR("AddAmountTOHealth")).set(STR("Amount"), -amount).run()) return log(STR("the player could not be hurt"));
+    // As the game does it for its own hits: nothing hurts someone who lies on the ground, fell, or watches a scene.
+    if (!p || flag(p, STR("KnockedDown")) || flag(p, STR("HasPitInvincibility")) || flag(p, STR("IsDead")) || objectProperty(p, STR("CurrentCutsceneManager"))) return false;
+    if (hurt.amount > 0 && !Call(p, STR("AddAmountTOHealth")).set(STR("Amount"), -hurt.amount).run()) log(STR("the player could not be hurt"));
     // That only lowers the number; what the game's own hits do at zero has to follow.
-    if (const auto* h = p->GetValuePtrByPropertyNameInChain<float>(STR("Health")); h && *h <= 0) Call(p, STR("Kill")).run();
+    if (const auto* h = p->GetValuePtrByPropertyNameInChain<float>(STR("Health")); h && *h <= 0) { Call(p, STR("Kill")).run(); return true; }
+    giveEffects(p, hurt.effects);
+    return true;
 }
 
 std::string Game::levelName(double now) {
@@ -181,6 +185,38 @@ void Game::moveTo(double now, Vec3 at) {
     if (AActor* p = pawn(now)) { FHitResult hit{}; p->K2_SetActorLocation(toUnreal(at), false, hit, true); }
 }
 
+namespace {
+uint32_t nameHash(UObject* o) { uint32_t h = 2166136261u; for (auto c : o->GetName()) h = (h ^ static_cast<uint32_t>(c)) * 16777619u; return h; }
+} // namespace
+
+UObject* Game::areaManager(double now) {
+    AActor* p = pawn(now);
+    if (!p) return nullptr;
+    if (UObject* m = areas.Get()) return m;
+    UObject* util = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/QueensDomain.Default__FS_LevelManager"));
+    Call get(util, STR("GetLevelManager"));
+    if (!util || !get.set(STR("WorldContextObject"), static_cast<UObject*>(p)).run()) return nullptr;
+    UObject* m = get.get<UObject*>(STR("ReturnValue"));
+    areas = FWeakObjectPtr(m);
+    return m;
+}
+uint32_t Game::area(double now) { UObject* m = areaManager(now); UObject* a = m ? objectProperty(m, STR("ActiveList")) : nullptr; return a ? nameHash(a) : 0; }
+bool Game::loadingArea(double now) {
+    Call busy(areaManager(now), STR("IsProcessingLevelChanges"));
+    return busy.set(STR("WorldContextObject"), static_cast<UObject*>(pawn(now))).run() && busy.get<bool>(STR("ReturnValue"));
+}
+bool Game::enterArea(double now, uint32_t wanted) {
+    UObject* m = areaManager(now);
+    if (!m) return false;
+    std::vector<UObject*> lists; UObjectGlobals::FindAllOf(STR("FS_LevelList"), lists);
+    for (UObject* l : lists) if (nameHash(l) == wanted) { // as the game's own teleport does it
+        UObject* me = pawn(now);
+        if (!Call(m, STR("RunPriorityLoad")).set(STR("WorldContextObject"), me).set(STR("List"), l).set(STR("bMoveToTriggerListAfterFinished"), true).run()) return false;
+        return Call(m, STR("ClearTriggerLevelLists")).set(STR("WorldContextObject"), me).run();
+    }
+    return false;
+}
+
 void Game::walk(double now, Vec3 way) {
     struct F3 { float x, y, z; };
     Call(pawn(now), STR("AddMovementInput")).set(STR("WorldDirection"), F3{way.x, way.y, way.z}).set(STR("ScaleValue"), 1.f).set(STR("bForce"), true).run();
@@ -232,6 +268,7 @@ std::optional<LocalPlayer> Game::localPlayer(double now) {
     if (velocity.run()) { const auto v = velocity.get<F3>(STR("ReturnValue")); s.vel = {v.x, v.y, v.z}; }
     if (const auto* at = p->GetValuePtrByPropertyNameInChain<float>(STR("LastAttackTime"))) s.lastAttack = *at;
     Call falling(objectProperty(p, STR("CharacterMovement")), STR("IsFalling"));
+    s.watching = objectProperty(p, STR("CurrentCutsceneManager")) != nullptr;
     if (falling.run()) s.falling = falling.get<bool>(STR("ReturnValue"));
     if (UWorld* w = p->GetWorld()) {
         uint32_t h = 2166136261u; // FNV-1a
@@ -362,11 +399,13 @@ AActor* managedEnemy(const FWeakObjectPtr& spawner) { // or the enemy itself, if
 } // namespace
 
 // Looking through every object at once takes long enough to be felt, so each frame looks at a few thousand.
+static double clockNow() { return static_cast<double>(GetTickCount64()) / 1000; }
 void Enemies::scan(uint32_t level) {
-    if (level != indexedLevel) { release(); spawners.clear(); summoned.clear(); makes.clear(); newcomers.clear(); returning.clear(); indexedLevel = level; cursor = 0; }
+    if (level != indexedLevel) { release(); shownSince.clear(); spawners.clear(); summoned.clear(); makes.clear(); newcomers.clear(); returning.clear(); indexedLevel = level; cursor = 0; }
     const int32_t count = FUObjectArray::GetNumElements();
     if (cursor >= count) cursor = 0;
     if (cursor == 0) {
+        scanTook = clockNow() - scanBegan; scanBegan = clockNow(); objectsSeen = count;
         savableClass = World::base();
         spawnerClass = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Game/Enemies/EnemySpawner.EnemySpawner_C"));
         std::erase_if(spawners, [](auto& s) { return !s.second.Get(); });
@@ -396,7 +435,10 @@ void Enemies::scan(uint32_t level) {
             if (tail != StringType::npos && name.size() - tail == 11 && name.compare(tail + 1, 3, STR("214")) == 0) { if (std::none_of(makes.begin(), makes.end(), [&](auto& m) { return m.second.enemy.Get() == o; })) summoned[h] = FWeakObjectPtr(o); continue; }
         }
         spawners[h] = FWeakObjectPtr(o);
+        if (!spawner || toVec(static_cast<AActor*>(o)->K2_GetActorLocation()).length() < 1) shownSince.erase(h);
+        else shownSince.try_emplace(h, clockNow());
     }
+    if (cursor >= count) cursor = 0; // here and not at the next call: the list grows all the time, and the end would never be reached
 }
 
 std::vector<UObject*> Enemies::all() {
@@ -519,16 +561,76 @@ void Enemies::hide(uint32_t id, Hidden& h, bool on) {
     h.enemy = on ? FWeakObjectPtr(e) : FWeakObjectPtr();
 }
 
+constexpr const TCHAR* kBridge = STR("BndEvt__JosamiLord_Spawner_BridgeCenterTrigger_K2Node_ComponentBoundEvent_0_ActorBeginOverlapSignature__DelegateSignature");
 bool Enemies::isSpawner(UObject* o) {
     auto* c = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Game/Enemies/EnemySpawner.EnemySpawner_C"));
     return c && o && o->IsA(c);
 }
-bool Enemies::wake(const Wake& w) {
+bool Enemies::isBoss(UObject* s) { UObject* data = objectProperty(s, STR("EnemyData")); return (data && flag(data, STR("Boss"))) || objectProperty(s, STR("Boss Group DA")); }
+bool Enemies::wake(const Wake& w, AActor* me) {
     if (w.level != indexedLevel) return false;
     const auto s = spawners.find(w.id);
     UObject* o = s == spawners.end() ? nullptr : s->second.Get();
     if (!o || !isSpawner(o) || toVec(static_cast<AActor*>(o)->K2_GetActorLocation()).length() < 1) return false;
-    return Call(o, w.whole ? STR("Activate") : STR("ActivateEnemy")).run();
+    // Most spawners take a start only once, so not while this part of the map is still arriving and the enemy may be missing.
+    if (w.kind != Wake::Enemy && !managedEnemy(s->second)) { const auto i = shownSince.try_emplace(w.id, clockNow()).first; if (clockNow() - i->second < 2) return false; }
+    switch (w.kind) {
+    case Wake::Enemy: return Call(o, STR("ActivateEnemy")).run();
+    case Wake::Spawner: return Call(o, STR("Activate")).run();
+    case Wake::Fight: { // some are begun by the player walking in, some by another script
+        Call start(o, STR("StartFight"));
+        if (UFunction* f = o->GetFunctionByNameInChain(STR("StartFight")); f && f->FindProperty(FName(STR("OtherActor"), FNAME_Add))) start.set(STR("OtherActor"), static_cast<UObject*>(me));
+        return start.run();
+    }
+    case Wake::Bridge: return Call(o, kBridge).set(STR("OtherActor"), static_cast<UObject*>(me)).run();
+    case Wake::Book:
+        Call(objectProperty(o, STR("InteractBox")), STR("SetCollisionEnabled")).set(STR("NewType"), uint8_t{0}).run(); // read already
+        return Call(o, STR("CustomEvent_0")).run();
+    case Wake::Shield: { UObject* e = managedEnemy(s->second); return e && Call(e, STR("SpecialShieldBreak")).run(); }
+    }
+    return false;
+}
+
+void Enemies::begin(double now, const std::vector<Vec3>& near_, AActor* me, bool joined) {
+    if (near_.empty()) return;
+    const Vec3 at = near_[0];
+    std::erase_if(starts, [&](const auto& x) {
+        const auto s = spawners.find(x.first.id);
+        UObject* o = s == spawners.end() ? nullptr : s->second.Get();
+        const auto t = tracks.find(x.first.id);
+        if (now - x.second > 600) return true;
+        if (!joined) { // the host: as soon as the boss is here, if somebody is still with it
+            const bool with = o && std::any_of(near_.begin(), near_.end(), [&](Vec3 p) { return (toVec(static_cast<AActor*>(o)->K2_GetActorLocation()) - p).length() < 9000; });
+            if (!with || !wake(x.first, me)) return false;
+            ++begunHere;
+            return true;
+        }
+        if (now - x.second > 8 && (t == tracks.end() || t->second.dead || !t->second.awake)) return true; // over
+        if (!o || (toVec(static_cast<AActor*>(o)->K2_GetActorLocation()) - at).length() > 3000) return false;
+        if (!wake(x.first, me)) return false;
+        ++begunHere;
+        return true;
+    });
+}
+
+void Enemies::tellOfHit(UObject* e, float amount) {
+    telling = true;
+    Call(e, STR("ReportTookDamage")).set(STR("InputPin"), amount).run();
+    telling = false;
+}
+
+std::vector<Stage> Enemies::stages() {
+    std::vector<Stage> out;
+    for (auto& [id, s] : seen) if (UObject* e = s.enemy.Get(); e && inBossFight(e)) {
+        Stage n; n.id = id;
+        if (const auto* v = e->GetValuePtrByPropertyNameInChain<int32>(STR("CurrentStateIndex"))) n.state = std::clamp(*v, 0, 20);
+        if (const auto* v = e->GetValuePtrByPropertyNameInChain<int32>(STR("CurrentSubState"))) n.part = std::clamp(*v, 0, 20);
+        if (const auto* v = e->GetValuePtrByPropertyNameInChain<float>(STR("SpecialSwordTriggerHP"))) n.special = *v < 0;
+        auto& was = told[id];
+        if (was.state == n.state && was.part == n.part && was.special == n.special) continue;
+        was = n; out.push_back(n);
+    }
+    return out;
 }
 std::string Enemies::trial(const std::string& what, AActor* me, Vec3 at) {
     if (what == "summon") { // as a boss would: no spawner
@@ -559,7 +661,7 @@ std::string Enemies::trial(const std::string& what, AActor* me, Vec3 at) {
         return "wounded the boss";
     }
     if (what == "beat") { // the last blow to the nearest boss
-        for (auto& [id, s] : seen) if (UObject* e = s.enemy.Get(); e && !flag(e, STR("bDead")) && (toVec(static_cast<AActor*>(e)->K2_GetActorLocation()) - at).length() < 5000) { if (float* hp = hpOf(e)) *hp = 5; }
+        for (auto& [id, s] : seen) if (UObject* e = s.enemy.Get(); e && !flag(e, STR("bDead")) && (toVec(static_cast<AActor*>(e)->K2_GetActorLocation()) - at).length() < 9000) { if (float* hp = hpOf(e)) *hp = 5; }
         for (auto& [id, t] : tracks) if (UObject* e = t.enemy.Get(); e && t.boss && t.driven && t.awake) { Call(e, STR("DamageHP")).set(STR("ReceivedHPDamage"), 50.f).run(); return "struck " + describe(id); }
         uint32_t best = 0; float d = 5000; UObject* it = nullptr; // its rider, still asleep
         for (auto& [id, t] : tracks) if (UObject* e = t.enemy.Get(); e && t.driven && !t.dead && (t.at - at).length() < d) { d = (t.at - at).length(); best = id; it = e; }
@@ -567,13 +669,18 @@ std::string Enemies::trial(const std::string& what, AActor* me, Vec3 at) {
         return "weakened the boss";
     }
     if (what == "list") {
-        std::string out = "enemies:";
+        std::string out = "enemies: (all " + std::to_string(objectsSeen) + " objects looked at in " + std::to_string(int(scanTook * 10)) + " tenths, now at " + std::to_string(cursor) + " of " + std::to_string(FUObjectArray::GetNumElements()) + ", begun " + std::to_string(int(clockNow() - scanBegan)) + " s ago)";
+        for (auto& [w, since] : starts) { // still waiting
+            const auto i = spawners.find(w.id); UObject* o = i == spawners.end() ? nullptr : i->second.Get();
+            const auto shown = shownSince.find(w.id);
+            out += "\n    waiting to begin " + describe(w.id) + (o ? isSpawner(o) ? " spawner" : " no spawner" : " unknown") + (o ? " " + std::to_string(int((toVec(static_cast<AActor*>(o)->K2_GetActorLocation()) - at).length())) + " away" : "") + (shown == shownSince.end() ? " not shown" : " shown") + " boss";
+        }
         std::vector<UObject*> all; UObjectGlobals::FindAllOf(STR("EnemyBase_C"), all);
         for (auto* o : all) if (const Vec3 p = toVec(static_cast<AActor*>(o)->K2_GetActorLocation()); (p - at).length() < 8000) {
             const auto n = o->GetName(); uint32_t id = 0;
             for (auto& [i, t] : seen) if (t.enemy.Get() == o) id = i;
             for (auto& [i, t] : tracks) if (t.enemy.Get() == o) id = i;
-            out += "\n    " + std::string(n.begin(), n.end()) + " id " + std::to_string(id) + (flag(o, STR("bDead")) ? " dead" : " alive") + " hp " + std::to_string(hpOf(o) ? int(*hpOf(o)) : -1) + (flag(o, STR("bAggrod")) ? " awake" : " asleep") + (inBossFight(o) ? " boss" : "") + (flag(o, STR("RidingDragon")) ? " riding" : "") + (objectProperty(o, STR("OwningSpawner")) ? "" : " no spawner") + " at " + std::to_string(int((p - at).length()));
+            out += "\n    " + std::string(n.begin(), n.end()) + " id " + std::to_string(id) + (flag(o, STR("bDead")) ? " dead" : " alive") + " hp " + std::to_string(hpOf(o) ? int(*hpOf(o)) : -1) + (flag(o, STR("bAggrod")) ? " awake" : " asleep") + (inBossFight(o) ? " boss stage " + std::to_string(o->GetValuePtrByPropertyNameInChain<int32>(STR("CurrentStateIndex")) ? *o->GetValuePtrByPropertyNameInChain<int32>(STR("CurrentStateIndex")) : -1) : "") + (flag(o, STR("RidingDragon")) ? " riding" : "") + (objectProperty(o, STR("OwningSpawner")) ? "" : " no spawner") + " at " + std::to_string(int((p - at).length()));
         }
         return out;
     }
@@ -592,7 +699,7 @@ std::string Enemies::trial(const std::string& what, AActor* me, Vec3 at) {
         setObject(best, STR("Player Interacting"), me);
         return Call(best, STR("Rest")).run() ? "rests at a checkpoint " + std::to_string(int(d / 100)) + " m away" : "could not rest";
     }
-    return "?";
+    return tryOut(what, me, at);
 }
 std::string Enemies::wakeNearest(Vec3 to) {
     UObject* best = nullptr; float d = 1e9f;
@@ -734,7 +841,7 @@ void Enemies::follow(double now, uint32_t level, Vec3 me) {
         ++stats.fromHost;
         // Killed here before the host has said so: the last hit still has to count there.
         if (UObject* was = t.enemy.Get(); was && was != e && t.driven && t.hp > 0 && !t.killed && flag(was, STR("bDead"))) {
-            if (onHit) onHit(it->first, t.hp, 0);
+            if (onHit) onHit({it->first, t.hp});
             t.hp = 0;
         }
         // The host has one that this game has not. Not at once: it may be on its way, or just have died here.
@@ -774,12 +881,22 @@ void Enemies::follow(double now, uint32_t level, Vec3 me) {
                     if (Call(e, awake ? STR("Aggrod") : STR("ForceUnaggro")).run()) t.shownAwake = awake;
                     if (awake) if (auto* a = e->GetValuePtrByPropertyNameInChain<bool>(STR("bAggrod"))) *a = true;
                 }
+                if (const auto st = stage.find(it->first); st != stage.end() && now >= t.nextStage) {
+                    const auto* state = e->GetValuePtrByPropertyNameInChain<int32>(STR("CurrentStateIndex"));
+                    const auto* part = e->GetValuePtrByPropertyNameInChain<int32>(STR("CurrentSubState"));
+                    if (state && *state != st->second.state) { // the last boss turns into another; the rest only go on differently
+                        if (st->second.state > *state && e->GetFunctionByNameInChain(STR("DoStateTransition"))) { t.nextStage = now + 20; Call(e, STR("DoStateTransition")).run(); }
+                        else { t.nextStage = now + 1; Call(e, STR("SetCurrentStateIndex")).set(STR("State"), st->second.state).run(); }
+                    }
+                    if (part && *part != st->second.part) { t.nextStage = std::max(t.nextStage, now + 1); Call(e, STR("SetCurrentSubState")).set(STR("Phase"), st->second.part).run(); }
+                }
                 if (float* hp = hpOf(e)) {
+                    float* sword = e->GetValuePtrByPropertyNameInChain<float>(STR("SpecialSwordTriggerHP"));
                     if (t.hp >= 0 && *hp < t.hp - 0.01f) { // this player hurt it
                         if (const float lost = t.hp - std::max(*hp, 0.f); onHit && lost > 0) {
                             // The host's game counts everyone's hits towards a stagger; this one alone would decide differently.
                             float* last = e->GetValuePtrByPropertyNameInChain<float>(STR("LastHitStaggerDamage"));
-                            onHit(it->first, lost, last ? std::clamp(*last, 0.f, 100'000.f) : 0.f);
+                            onHit({it->first, lost, last ? std::clamp(*last, 0.f, 100'000.f) : 0.f, sword && t.sword ? std::clamp(*t.sword - *sword, 0.f, 100'000.f) : 0.f});
                             if (last) *last = 0;
                             if (auto* stacks = e->GetValuePtrByPropertyNameInChain<float>(STR("StaggerStacks"))) *stacks = 0;
                         }
@@ -787,11 +904,16 @@ void Enemies::follow(double now, uint32_t level, Vec3 me) {
                     }
                     // The host's number is the true one, once it has had time to count this player's hits.
                     if (now - t.hitAt > 0.6) {
-                        const bool changed = std::abs(*hp - t.hostHp) > 0.01f;
+                        const float lost = *hp - t.hostHp;
                         *hp = t.hostHp;
-                        if (changed && t.boss) hitSteps(e);
+                        if (std::abs(lost) > 0.01f && t.boss) { tellOfHit(e, std::max(lost, 0.f)); hitSteps(e); }
                     }
                     t.hp = *hp;
+                    if (sword) { // everyone's hits with it count together, in the host's game
+                        const auto st = stage.find(it->first);
+                        if (st != stage.end() && st->second.special) *sword = -1; else *sword = std::max(*sword, 1.f);
+                        t.sword = *sword;
+                    }
                 }
                 FHitResult hit{};
                 e->K2_SetActorLocationAndRotation(toUnreal(want.pos), facing(want.yaw), false, hit, true);
@@ -898,6 +1020,8 @@ std::pair<UObject*, float> Enemies::takeHit(const EnemyHit& hit, Vec3 player) {
     const float max = health.run() ? health.get<float>(STR("Max")) : 0;
     Call(e, STR("Force Aggro")).run();
     if (!Call(e, STR("DamageHP")).set(STR("ReceivedHPDamage"), hit.amount).run()) return {nullptr, 0.f};
+    if (auto* sword = e->GetValuePtrByPropertyNameInChain<float>(STR("SpecialSwordTriggerHP"))) *sword -= hit.special;
+    tellOfHit(e, hit.amount);
     // DamageHP only counts down; the game's own hits then kill. Everyone gets a kill's rewards in their own game.
     if (const float* hp = hpOf(e); hp && *hp <= 0 && !flag(e, STR("bDead"))) Call(e, STR("Kill")).run();
     if (!flag(e, STR("bDead"))) if (auto* stacks = e->GetValuePtrByPropertyNameInChain<float>(STR("StaggerStacks")); stacks && hit.stagger > 0) {
@@ -935,7 +1059,7 @@ void Enemies::release() {
     for (auto& [id, t] : tracks) if (auto* e = t.enemy.Get(); e && t.driven) { if (t.shownAwake) Call(e, STR("ForceUnaggro")).run(); setAIDisabled(e, false); }
     for (auto& [id, h] : hidden) hide(id, h, false);
     for (auto& [id, m] : makes) { if (auto* e = static_cast<AActor*>(m.enemy.Get())) e->K2_DestroyActor(); spawners.erase(id); }
-    hidden.clear(); makes.clear(); newcomers.clear();
+    hidden.clear(); makes.clear(); newcomers.clear(); stage.clear(); told.clear(); starts.clear();
     toughness = 1;
     tracks.clear();
     seen.clear();
@@ -1020,12 +1144,17 @@ UClass* World::base() { return UObjectGlobals::StaticFindObject<UClass*>(nullptr
 
 // Only ways through the level. The same base class also keeps quests, keys, runes, bosses and enemy spawners, and one
 // player's record of those must never overwrite another's.
-bool World::shared(UObject* o) {
+World::Kind World::kindOf(UObject* o) {
+    static UClass *item = nullptr, *chest = nullptr;
+    if (!item) item = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Game/Blueprints/ItemPickup_Base.ItemPickup_Base_C"));
+    if (!chest) chest = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Game/Props/Chest_00/Chest.Chest_C"));
+    if (item && o->IsA(item)) return flag(o, STR("IsADrop")) || flag(o, STR("TransientPickup")) ? Kind::Own : Kind::Item;
+    if (chest && o->IsA(chest)) return Kind::Chest;
     const auto name = o->GetClassPrivate()->GetName();
     auto has = [&](const TCHAR* word) { return name.find(word) != StringType::npos; };
-    for (const auto* never : {STR("Spawner"), STR("Quest"), STR("Boss"), STR("Key"), STR("Pickup"), STR("Item"), STR("Chest"), STR("Shop"), STR("Challenge"), STR("challenge")}) if (has(never)) return false;
-    for (const auto* way : {STR("Door"), STR("Gate"), STR("SecretWall"), STR("Lever"), STR("Elevator"), STR("Lift"), STR("Barricade"), STR("Breakable"), STR("Bridge")}) if (has(way)) return true;
-    return false;
+    for (const auto* never : {STR("Spawner"), STR("Quest"), STR("Boss"), STR("Key"), STR("Pickup"), STR("Item"), STR("Chest"), STR("Shop"), STR("Challenge"), STR("challenge")}) if (has(never)) return Kind::Own;
+    for (const auto* way : {STR("Door"), STR("Gate"), STR("SecretWall"), STR("Lever"), STR("Elevator"), STR("Lift"), STR("Barricade"), STR("Breakable"), STR("Bridge")}) if (has(way)) return Kind::Way;
+    return Kind::Own;
 }
 
 void World::start() {
@@ -1042,7 +1171,7 @@ void World::start() {
         if (!active || active->applying || !f || f->GetNamePrivate() != record || !frame.Locals()) return;
         FProperty* i = f->FindProperty(FName(STR("Index"), FNAME_Find));
         FProperty* d = f->FindProperty(FName(STR("Data"), FNAME_Find));
-        if (!i || !d || i->GetSize() != 4 || d->GetSize() != 4 || !shared(self)) return;
+        if (!i || !d || i->GetSize() != 4 || d->GetSize() != 4 || !active->shared(self)) return;
         active->made.push_back({FWeakObjectPtr(self), *reinterpret_cast<const int32*>(frame.Locals() + i->GetOffset_Internal()), *reinterpret_cast<const int32*>(frame.Locals() + d->GetOffset_Internal())});
     }, o);
 }
@@ -1080,6 +1209,27 @@ void World::apply(uint32_t level) {
         const auto at = objects.find(c.id);
         UObject* o = at == objects.end() ? nullptr : at->second.Get();
         if (!o || !shared(o)) return false; // not loaded yet: it stays until it is
+        if (const Kind kind = kindOf(o); kind != Kind::Way) {
+            if (toVec(static_cast<AActor*>(o)->K2_GetActorLocation()).length() < 1) return false;
+            // What the save says, not what the object looks like: it may only just have loaded.
+            Call had(o, STR("GetSavableActorDataAtIndex"));
+            had.set(STR("Index"), int32{0});
+            if (c.index != 0) return true;
+            if (!had.run()) { ++unread; return true; }
+            if (had.get<bool>(STR("ValueAsBool")) || (kind == Kind::Item && flag(o, STR("Acquired")))) { ++owned; return true; } // this player has it
+            applying = true;
+            if (kind == Kind::Chest) Call(o, STR("Open")).run();
+            else {
+                Call(o, STR("Save Data Index to World Save")).set(STR("Index"), int32{0}).set(STR("Data"), c.value).run();
+                Call(o, STR("SetState")).set(STR("AlreadyAcquired"), true).run();
+                Call(o, STR("GrantItemsAndActivate")).run();
+                Call(o, STR("RefreshFullState")).run();
+                static_cast<AActor*>(o)->SetActorHiddenInGame(true);
+            }
+            applying = false;
+            ++items; ++applied; last = c.id;
+            return true;
+        }
         applying = true;
         const bool ok = Call(o, STR("Save Data Index to World Save")).set(STR("Index"), c.index).set(STR("Data"), c.value).run();
         if (ok) Call(o, STR("RestoreFromSave")).run();
@@ -1162,8 +1312,7 @@ FRotator along(Vec3 v) {
 }
 }
 
-// A shot's damage: the enemy fills it in after making the shot, so copies have to be told. Only the amount is copied,
-// not its kind (fire, poison, ...).
+// A shot's damage: the enemy fills it in after making the shot, so copies have to be told.
 float* shotDamage(UObject* shot) {
     auto* p = static_cast<FStructProperty*>(shot->GetPropertyByNameInChain(STR("Damage")));
     if (!p) return nullptr;
@@ -1180,6 +1329,7 @@ Shots::Report Shots::report(double now, uint32_t level, Enemies& enemies) {
         bool shot = false;
         m.enemy = enemies.idOf(enemyBehind(o, shot));
         if (const float* d = shotDamage(o)) m.damage = std::clamp(*d, 0.f, 10'000.f);
+        m.effects = qdp::effectsOf(o, STR("Damage"));
         if (!ShotSpawn::allowedClass(m.cls)) continue;
         out.began.push_back(m); flying.push_back(s); ++count;
     }
@@ -1200,6 +1350,10 @@ Shots::Report Shots::report(double now, uint32_t level, Enemies& enemies) {
     return out;
 }
 
+const std::vector<Effect>* Shots::effectsOf(UObject* o) {
+    if (active) for (auto& [id, c] : active->copies) if (c.actor.Get() == o) return &c.spawn.effects;
+    return nullptr;
+}
 void Shots::receive(const ShotSpawn& s) { if (copies.size() < 300) { auto& c = copies[s.id]; c.spawn = s; c.motion.push({s.sent, s.pos, s.vel, 0}); } }
 void Shots::receive(const ShotStates& b) { for (const auto& s : b.shots) if (const auto c = copies.find(s.id); c != copies.end()) c->second.motion.push({b.sent, s.pos, s.vel, 0}); }
 void Shots::receive(const ShotEnd& e) { if (const auto c = copies.find(e.id); c != copies.end()) c->second.end = e.sent; }
@@ -1321,7 +1475,8 @@ void Targeting::update(Game& game, double now, const std::array<Player, kMaxPlay
         if (auto* h = body->GetValuePtrByPropertyNameInChain<float>(STR("Health"))) {
             // Only a gauge of the damage done. It must never run out: the game would take the body's death for the
             // host's own and end the host's game.
-            if (given[i] > 0 && *h < given[i] - 0.01f && onHurt) onHurt(static_cast<int>(i), given[i] - *h);
+            const Hurt hurt{given[i] > 0 && *h < given[i] - 0.01f ? given[i] - *h : 0.f, std::exchange(suffered[i], {})};
+            if ((hurt.amount > 0 || !hurt.effects.empty()) && onHurt) onHurt(static_cast<int>(i), hurt);
             *h = given[i] = kBodyHealth;
         }
         body->K2_SetActorLocationAndRotation(toUnreal(players[i].pos), facing(players[i].yaw), false, hit, true);
@@ -1352,6 +1507,10 @@ void Targeting::hit(UObject* enemy, int player, float share, double now) {
     if (const auto c = choices.find(enemy); c != choices.end()) c->second.threat.hit(player, share, now);
 }
 
+void Targeting::affect(UObject* body, const std::vector<Effect>& effects) {
+    for (size_t i = 1; i < bodies.size(); ++i) if (bodies[i].Get() == body) addEffects(suffered[i], effects);
+}
+
 bool Targeting::fighting(int player) const {
     return std::any_of(choices.begin(), choices.end(), [&](auto& x) { UObject* o = x.second.enemy.Get(); return o && x.second.player == player && flag(o, STR("bAggrod")) && !flag(o, STR("bDead")); });
 }
@@ -1374,7 +1533,6 @@ std::string Targeting::awake() const {
         Call blocked(o, STR("IsAIBlocked")); if (blocked.run()) s += blocked.get<bool>(STR("ReturnValue")) ? " blocked" : " free";
         Call can(o, STR("Can See Target Player")); if (can.run()) s += can.get<bool>(STR("CanSeePlayer")) ? " sees" : " blind";
         Call dist(o, STR("GetDistanceToPlayerForAI")); if (dist.run()) s += " d3 " + std::to_string(int(dist.get<float>(STR("Dist3D")))) + " d2 " + std::to_string(int(dist.get<float>(STR("Dist2D"))));
-        for (int a = 0; a < 4; ++a) { Call u(o, STR("CanUseAttack")); u.set(STR("bIgnoreWeight"), true).set(STR("Index"), a); if (u.run()) s += u.get<bool>(STR("ReturnValue")) ? " can" + std::to_string(a) : " no" + std::to_string(a); }
         if (auto* r = o->GetValuePtrByPropertyNameInChain<float>(STR("SeenPlayerRange"))) s += " range " + std::to_string(int(*r));
         s += "]";
     }

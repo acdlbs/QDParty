@@ -3,7 +3,7 @@
 Our own co-op mod for Queen's Domain: a UE4SS 4.0.0 C++ mod, written from scratch. It needs no other co-op mod and
 contains no code or files of one.
 
-## Status: 0.8.0, playable by design, not yet played by two people
+## Status: 0.9.0, playable by design, not yet played by two people
 
 | | |
 |---|---|
@@ -18,12 +18,15 @@ contains no code or files of one.
 | No hitches from the mod | 1-2 ms a frame; longest frame 17 ms at 110-140 frames a second |
 | Teammates move smoothly | over a simulated bad connection (about 155 ms ping, jitter, 3 % loss): typically 0.2 cm from where they really were, 99 % within 1.5 cm |
 | Going down and being raised | at no health you go down for 30 s (10 s less each time, at least 10); a teammate within 2.5 m raises you in 3 s to 40 % health. If nobody does, or nobody stands, it is the game's own Game Over. Seen with player 2 down and the host raising them; the other way round is not tested |
-| Doors, gates, levers, lifts, barricades and secret walls | opened for one, opened for all; players who join later are sent what was opened in the session (not tested). Seen for one secret wall, set off by a test; the other kinds use the same path but were not each tried. Your own save records it too. Keys, quests, shops, chests and boss records are never shared |
+| Doors, gates, levers, lifts, barricades and secret walls | opened for one, opened for all; players who join later are sent what was opened in the session (not tested). Seen for one secret wall, set off by a test; the other kinds use the same path but were not each tried. Your own save records it too. Quests, shops and boss records are never shared |
 | Dying and coming back | after Game Over, Continue kept player 2 in the session; Ctrl+F8 took them back to the host, where all 102 enemies nearby matched again. Ctrl+F8 does not work within 10 s of being hurt |
 | Saves are copied to `QDPartyBackups` when a session starts | tested with a dummy save |
 | Teammates' names, health and prompts on screen; a knight with helmet and axe that walks and swings | seen in screenshots |
-| Enemy shots | 8 arrows from a Mossy Archer flew at player 2, and player 2's copies were within 1 cm of the host's path at the same moment. Whether a shot hits is decided in the game of the player it hits. Arrows hurt player 2; effects such as poison or fire are not passed on yet. Lasers, ground waves and boss attacks are not covered |
-| Bosses | one boss so far, the dragon and his rider: player 2 started the fight, it woke in both games with its health bar, attacked player 2, the rider jumped off at the right moment, both died in both games, and each player got the reward once. The blows were made by a test. Bosses have more health with more players (`BossHealthPerPlayer`, 0.6 each). Other bosses are not tried; the Whale King's breakable legs and horn count each player's hits apart |
+| Enemy shots | 8 arrows from a Mossy Archer flew at player 2, and player 2's copies were within 1 cm of the host's path at the same moment. Whether a shot hits is decided in the game of the player it hits. Arrows hurt player 2. Lasers and ground waves are not covered |
+| Bosses | player 2 started the fight, both games then had the same boss awake with the same health and stage, and it died in both: the green dragon and his rider, the red dragon, the bridge lord, the two blood lords, the fish wife and her guards, both Whale Kings, the Black Mage and his skeletons, the Necronomicon (from reading the book), the Executioner, the shrine boss, both pairs of castle robots and knights, the blood pool in the castle, the hellbat, and the Queen's first stage. Of the blood pool in the depths the fight and its knights matched, but the end was not followed in both. The blows were made by a test, so no boss has been fought by hand. Bosses have more health with more players (`BossHealthPerPlayer`, 0.6 each) |
+| Bosses, not tried | the Queen's change into Sipeha, both endings, the demon spider awake (it died in both games, but never fought), the iron and berserk lizards, and the rusted robot |
+| Bosses, decided in each game apart | the Queen's grab and the levers in her arena, and the Whale King's breakable legs and horn |
+| Finishing a boss left on its knees | each player does it in their own game, and gets the reward and the record in their own save |
 | Boss-type attacks (fire puddles, ground attacks, fireballs) | six kinds set off by a test all appeared for player 2 |
 | Enemies a boss summons | one summoned by a test appeared for player 2; an enemy missing in one game is made again |
 | Resting together | one player rests at a checkpoint and the enemies return for everyone (about 410 in both games, spread over frames so that nothing stutters). Refused while a teammate fights |
@@ -31,7 +34,10 @@ contains no code or files of one.
 | A co-op save apart from your own | made from your save the first time, then continued. Your own save is only written up to the moment you switch, and is the current one again at the title screen or with *Return to your own save*. Tested with dummy saves |
 | Menu (F9): host, join, invite, choose the save, leave | seen in screenshots, used with real key presses. Gamepad buttons and pasting an invitation are not tried |
 | Steam invitations and playing over Steam without opening a port | the mod finds Steam and lists online friends. **No invitation has been sent and no two Steam accounts have connected yet**: only tested against a pretend Steam in the core tests |
-| Cutscenes, shared pickups, poison and fire from the host's enemies | not started |
+| Poison, fire and other effects | poison, heavy, weaken, disease and knockdown from an enemy's blow reached player 2 when a test applied them; in boss fights the Whale King's knockdown and the fire of the Black Mage's skulls did so by themselves. Shots and puddles carry their effects too, seen once. Frost-like binding, curses, wounds and magic poison use the same path but were not each tried |
+| Items and chests | an item one player picks up from its place in the level goes to everyone who does not have it yet, once: tested both ways, and with both players taking the same one at the same moment. A chest opens for everyone, and each takes what is in it. What enemies drop is each player's own. `ShareItems=0` turns this off. If a key is used up on a chest, the others keep theirs |
+| Scenes | the skull ritual, begun by player 2, played for both, and each could skip it. The two scenes with Sipeha use the same path and are not tried. Only for players who are there too. Nobody watching a scene is attacked |
+| Going to a teammate far away (Ctrl+F8) | loads the part of the map they are in first, and waits up to a minute for it. Tested between two areas |
 
 Not tested: two real PCs, a real internet connection, more than two copies of the game.
 
@@ -71,6 +77,5 @@ For tests, `QDPARTY_INI` points a copy of the game at its own settings, which ma
 ## Roadmap
 
 1. Play it with two people on two PCs over Steam, and fix what that shows.
-2. Try the other bosses, one by one.
-3. Poison, fire and other effects from the host's enemies.
-4. Cutscenes and shared pickups.
+2. The Queen's two endings and Sipeha, with a real play-through up to them.
+3. The bosses' special attacks listed above as decided in each game apart.

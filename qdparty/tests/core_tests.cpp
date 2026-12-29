@@ -175,7 +175,19 @@ int main() {
         s.data = "/Game/UI/Menu.Menu"; f = s.encode(); { Reader x(f); x.num<uint8_t>(); CHECK(!Summon::decode(x)); }
         Rest t{Rest::Granted, 7, 2, {4, 5, 6}}; auto g = t.encode(); { Reader x(g); x.num<uint8_t>(); auto y = Rest::decode(x); CHECK(y && y->kind == Rest::Granted && y->player == 2 && y->pos.y == 5); } g[1] = 9; { Reader x(g); x.num<uint8_t>(); CHECK(!Rest::decode(x)); }
         EnemyBatch m; m.toughness = 1.6f; m.enemies.push_back({1, {}, 0, false, 5, true, true, false}); m.enemies.push_back({2, {}, 0, false, 0, false, false, true}); auto k = m.encode(); { Reader x(k); x.num<uint8_t>(); auto y = EnemyBatch::decode(x); CHECK(y && y->toughness == 1.6f && y->enemies[0].awake && y->enemies[0].boss && !y->enemies[0].absent && !y->enemies[0].dead && y->enemies[1].absent); }
-        { Wake n{3, 9, true}; auto z = n.encode(); Reader x(z); x.num<uint8_t>(); auto y = Wake::decode(x); CHECK(y && y->id == 9 && y->whole); Reader c(std::span(z).first(4)); c.num<uint8_t>(); CHECK(!Wake::decode(c)); }
+        { Wake n{3, 9, Wake::Fight}; auto z = n.encode(); Reader x(z); x.num<uint8_t>(); auto y = Wake::decode(x); CHECK(y && y->id == 9 && y->kind == Wake::Fight); z.back() = 9; Reader b2(z); b2.num<uint8_t>(); CHECK(!Wake::decode(b2)); Reader c(std::span(z).first(4)); c.num<uint8_t>(); CHECK(!Wake::decode(c)); }
+        { Stage n{9, 1, 2, true}; auto z = n.encode(); Reader x(z); x.num<uint8_t>(); auto y = Stage::decode(x); CHECK(y && y->state == 1 && y->part == 2 && y->special); n.state = -1; z = n.encode(); Reader c(z); c.num<uint8_t>(); CHECK(!Stage::decode(c)); }
+        { Scene n{9, Scene::Eat}; auto z = n.encode(); Reader x(z); x.num<uint8_t>(); auto y = Scene::decode(x); CHECK(y && y->level == 9 && y->kind == Scene::Eat); z.back() = 3; Reader c(z); c.num<uint8_t>(); CHECK(!Scene::decode(c)); }
+        { // effects travel with a hit, a shot and a hazard; bad ones are refused
+            const std::vector<Effect> fx{{Effect::Poison}, {Effect::Fire, 40}, {Effect::Wound, 3}};
+            Hurt a{0, fx}; auto z = a.encode(); Reader x(z); x.num<uint8_t>(); auto y = Hurt::decode(x); CHECK(y && y->effects.size() == 3 && y->effects[1].kind == Effect::Fire && y->effects[1].amount == 40);
+            for (size_t i = 1; i < z.size(); ++i) { Reader q2(std::span(z).first(i)); q2.num<uint8_t>(); CHECK(!Hurt::decode(q2)); }
+            for (const Effect bad : {Effect{static_cast<Effect::Kind>(Effect::Last + 1), 1}, Effect{Effect::Fire, -1}, Effect{Effect::Fire, NAN}}) { auto w = Hurt{5, {bad}}.encode(); Reader q2(w); q2.num<uint8_t>(); CHECK(!Hurt::decode(q2)); }
+            ShotSpawn sh{2.5, 7, 9, 11, "/Game/Enemies/Shared/A.A_C", {1, 2, 3}, {4, 5, 6}, 17, fx}; auto w = sh.encode(); Reader q2(w); q2.num<uint8_t>(); auto v = ShotSpawn::decode(q2); CHECK(v && v->effects.size() == 3 && v->damage == 17);
+            HazardSpawn hz; hz.cls = "/Game/Enemies/Shared/A.A_C"; hz.effects = std::vector<Effect>(kMaxEffects, Effect{Effect::Fire, 2}); hz.props.assign(60, {std::string(60, 'x'), HazardSpawn::Prop::Name, {}, 0, std::string(60, 'y')}); auto big2 = hz.encode(); CHECK(big2.size() <= kMaxPayload); Reader q3(big2); q3.num<uint8_t>(); auto u2 = HazardSpawn::decode(q3); CHECK(u2 && u2->effects.size() == kMaxEffects);
+            PlayerState p; p.watching = true; p.area = 77; auto pb = p.encode(); Reader q4(pb); q4.num<uint8_t>(); auto p2 = PlayerState::decode(q4); CHECK(p2 && p2->watching && p2->area == 77);
+            EnemyHit eh{4, 10, 2, 7}; auto eb = eh.encode(); Reader q5(eb); q5.num<uint8_t>(); auto e2 = EnemyHit::decode(q5); CHECK(e2 && e2->special == 7);
+        }
         CHECK(bossToughness(1, 0.6f) == 1.f && std::abs(bossToughness(3, 0.6f) - 2.2f) < 1e-5f);
     }
     { // invitations

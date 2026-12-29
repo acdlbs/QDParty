@@ -1,0 +1,222 @@
+// For tests only, asked for with TestTrials in the settings: does what a player would have to walk to and do by hand.
+#include "reflect.hpp"
+#include <Unreal/Property/FStructProperty.hpp>
+#include <Unreal/Property/FArrayProperty.hpp>
+
+namespace qdp {
+namespace {
+std::string plain(const StringType& s) { return std::string(s.begin(), s.end()); }
+Vec3 placeOf(UObject* o) { // also in a part of the map that is not shown, where the engine itself says 0,0,0
+    if (const Vec3 v = toVec(static_cast<AActor*>(o)->K2_GetActorLocation()); v.length() > 1) return v;
+    UObject* root = objectProperty(o, STR("RootComponent"));
+    const auto* v = root ? root->GetValuePtrByPropertyNameInChain<Vec3>(STR("RelativeLocation")) : nullptr;
+    return v ? *v : Vec3{};
+}
+std::string where(Vec3 v) { return std::to_string(int(v.x)) + " " + std::to_string(int(v.y)) + " " + std::to_string(int(v.z)); }
+template <class F> UObject* closest(const TCHAR* cls, Vec3 to, F&& ok) {
+    std::vector<UObject*> all; UObjectGlobals::FindAllOf(cls, all);
+    UObject* best = nullptr; float d = 1e9f;
+    for (auto* o : all) if (const Vec3 at = placeOf(o); at.length() > 1 && ok(o) && (at - to).length() < d) { best = o; d = (at - to).length(); }
+    return best;
+}
+bool has(UObject* o, const std::string& word) { return plain(o->GetClassPrivate()->GetName()).find(word) != std::string::npos; }
+
+// The parts of the map in an area.
+std::vector<std::string> partsOf(UObject* list) {
+    std::vector<std::string> out;
+    auto* p = static_cast<FArrayProperty*>(list->GetPropertyByNameInChain(STR("LevelNames")));
+    if (!p) return out;
+    const auto type = plain(p->GetInner()->GetClass().GetName());
+    const auto* v = p->ContainerPtrToValuePtr<uint8_t>(list);
+    const auto* data = *reinterpret_cast<const uint8_t* const*>(v); const int32 n = *reinterpret_cast<const int32*>(v + 8);
+    for (int32 i = 0; i < n && data; ++i) {
+        const auto* at = data + i * p->GetInner()->GetSize();
+        if (type == "NameProperty") out.push_back(plain(reinterpret_cast<const FName*>(at)->ToString()));
+        else if (type == "StrProperty") { const auto* c = *reinterpret_cast<const TCHAR* const*>(at); if (c) out.push_back(plain(StringType(c))); }
+        else { out.push_back("(" + type + ")"); break; }
+    }
+    return out;
+}
+struct Way { bool on = false; Vec3 from, to; double since = 0; UObject* manager = nullptr; } way;
+double seconds() { return static_cast<double>(GetTickCount64()) / 1000; }
+} // namespace
+
+void tryGoOn(AActor* me) {
+    if (!way.on || !me) return;
+    FHitResult hit{};
+    Call busy(way.manager, STR("IsProcessingLevelChanges"));
+    const bool loading = busy.set(STR("WorldContextObject"), static_cast<UObject*>(me)).run() && busy.get<bool>(STR("ReturnValue"));
+    if (seconds() - way.since < 0.5 || (loading && seconds() - way.since < 25)) { me->K2_SetActorLocation(toUnreal(way.from), false, hit, true); return; }
+    way.on = false;
+    me->K2_SetActorLocation(toUnreal(way.to), false, hit, true);
+}
+
+std::string tryOut(const std::string& all, AActor* me, Vec3 at) {
+    const auto space = all.find(' ');
+    const std::string what = all.substr(0, space), arg = space == std::string::npos ? "" : all.substr(space + 1);
+    const std::string tail = arg.empty() ? "" : " " + arg;
+    if (what == "bosses") {
+        std::vector<UObject*> found; UObjectGlobals::FindAllOf(STR("EnemySpawner_C"), found);
+        std::string s = "bosses among " + std::to_string(found.size()) + " spawners:";
+        for (auto* o : found) if (Enemies::isBoss(o)) s += "\n    " + plain(o->GetClassPrivate()->GetName()) + " at " + where(placeOf(o)) + " " + plain(o->GetOuterPrivate() ? o->GetOuterPrivate()->GetOuterPrivate()->GetName() : StringType{}) + (objectProperty(o, STR("CurrentManagedEnemy")) ? " has its enemy" : "");
+        return s;
+    }
+    if (what == "parts") { // of the map, and where they lie
+        std::vector<UObject*> found; UObjectGlobals::FindAllOf(STR("LevelStreaming"), found);
+        std::string s = "parts of the map: " + std::to_string(found.size());
+        for (auto* o : found) {
+            const auto* t = o->GetValuePtrByPropertyNameInChain<Transform>(STR("LevelTransform"));
+            s += "\n    " + plain(o->GetName()) + " " + (flag(o, STR("bShouldBeLoaded")) ? "loaded" : "not loaded") + (t ? " at " + where({t->position[0], t->position[1], t->position[2]}) : "");
+        }
+        return s;
+    }
+    if (what == "lists") {
+        std::vector<UObject*> lists; UObjectGlobals::FindAllOf(STR("FS_LevelList"), lists);
+        std::string s = "areas:";
+        for (auto* l : lists) { s += "\n    " + plain(l->GetName()) + ":"; for (auto& p : partsOf(l)) s += " " + p; }
+        return s;
+    }
+    if (what == "to" || what == "place") { // to a kind of spawner; or to coordinates
+        FHitResult hit{}; Vec3 v{}; UObject* goal = nullptr;
+        if (what == "place") { if (std::sscanf(arg.c_str(), "%f %f %f", &v.x, &v.y, &v.z) != 3) return "bad place" + tail; }
+        else { // or any other class, by its full name
+            goal = closest(STR("EnemySpawner_C"), at, [&](UObject* x) { return has(x, arg); });
+            if (!goal) goal = closest(StringType(arg.begin(), arg.end()).c_str(), at, [](UObject*) { return true; });
+            if (!goal) return "no spawner" + tail;
+            v = placeOf(goal) + Vec3{500, 0, 150};
+        }
+        if (auto* h = me->GetValuePtrByPropertyNameInChain<float>(STR("Health"))) *h = 100'000; // to see the whole fight
+        if (what == "to") {
+            const auto part = plain(goal->GetOuterPrivate()->GetOuterPrivate()->GetName());
+            std::vector<UObject*> lists, managers; UObjectGlobals::FindAllOf(STR("FS_LevelList"), lists); UObjectGlobals::FindAllOf(STR("FS_LevelManager"), managers);
+            for (auto* l : lists) for (auto& p : partsOf(l)) if (!managers.empty() && p.find(part) != std::string::npos && plain(l->GetName()) != "IntroCutscene") {
+                way = {true, at, v, seconds(), managers[0]};
+                Call(managers[0], STR("RunPriorityLoad")).set(STR("WorldContextObject"), static_cast<UObject*>(me)).set(STR("List"), l).set(STR("bMoveToTriggerListAfterFinished"), true).run();
+                Call(managers[0], STR("ClearTriggerLevelLists")).set(STR("WorldContextObject"), static_cast<UObject*>(me)).run();
+                return "went to" + tail + " at " + where(v) + " in " + plain(l->GetName());
+            }
+        }
+        me->K2_SetActorLocation(toUnreal(v), false, hit, true);
+        return "went to" + tail + " at " + where(v);
+    }
+    if (what == "begin") { // the way a player begins the fight with this boss
+        UObject* o = closest(STR("EnemySpawner_C"), at, [&](UObject* x) { return Enemies::isBoss(x) && has(x, arg); });
+        if (!o) return "no boss" + tail;
+        const auto name = plain(o->GetClassPrivate()->GetName());
+        const TCHAR* fn = o->GetFunctionByNameInChain(STR("StartFight")) ? STR("StartFight") : name == "Necronomicon_Boss_Spawner_C" ? STR("CustomEvent_0") : STR("Activate");
+        if (name == "JosamiLord_Spawner_C") fn = STR("BndEvt__JosamiLord_Spawner_BridgeCenterTrigger_K2Node_ComponentBoundEvent_0_ActorBeginOverlapSignature__DelegateSignature");
+        Call start(o, fn);
+        if (UFunction* f = o->GetFunctionByNameInChain(fn); f && f->FindProperty(FName(STR("OtherActor"), FNAME_Add))) start.set(STR("OtherActor"), static_cast<UObject*>(me));
+        return std::string(start.run() ? "began " : "could not begin ") + name + " by " + plain(fn) + ", " + std::to_string(int((placeOf(o) - at).length() / 100)) + " m away";
+    }
+    if (what == "affect") { // host: an enemy's hit with this effect on the nearest teammate's body
+        UObject* body = nullptr;
+        std::vector<UObject*> found; UObjectGlobals::FindAllOf(me->GetClassPrivate()->GetName().c_str(), found);
+        for (auto* o : found) if (o != me) body = o;
+        UObject* by = closest(STR("EnemyBase_C"), at, [](UObject*) { return true; });
+        UObject* maker = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Game/Items/Weapons/DamageUtils.Default__DamageUtils_C"));
+        if (!maker) { std::vector<UObject*> m; UObjectGlobals::FindObjects(1, STR("DamageUtils_C"), nullptr, m, 0, 0, false); if (!m.empty()) maker = m[0]; }
+        if (!body || !maker) return std::string("nobody to affect") + (maker ? "" : ", no maker");
+        UFunction* make = nullptr;
+        for (UFunction* f : TFieldRange<UFunction>(maker->GetClassPrivate(), EFieldIterationFlags::None)) if (const auto n = plain(f->GetName()); n.starts_with("Apply" + arg)) make = f;
+        UFunction* apply = body->GetFunctionByNameInChain(STR("TryApplyDamage"));
+        if (!make || !apply) return "no such effect" + tail;
+        std::vector<uint8_t> a(static_cast<size_t>(make->GetParmsSize()) + 16, 0), b(static_cast<size_t>(apply->GetParmsSize()) + 16, 0);
+        FProperty *in = make->FindProperty(FName(STR("Damage"), FNAME_Add)), *to = apply->FindProperty(FName(STR("DamageToApply"), FNAME_Add)), *from = nullptr;
+        for (FProperty* p : TFieldRange<FProperty>(make, EFieldIterationFlags::None)) {
+            if (!p->HasAnyPropertyFlags(CPF_Parm)) continue;
+            if (p->GetClass().GetName() == STR("StructProperty") && p != in) from = p;
+            if (p->GetClass().GetName() == STR("FloatProperty")) *reinterpret_cast<float*>(a.data() + p->GetOffset_Internal()) = 20;
+            if (p->GetClass().GetName() == STR("ObjectProperty")) *reinterpret_cast<UObject**>(a.data() + p->GetOffset_Internal()) = me;
+        }
+        if (!in || !from || !to || from->GetSize() != to->GetSize()) return "the effect could not be made" + tail;
+        for (FProperty* p : TFieldRange<FProperty>(static_cast<FStructProperty*>(in)->GetStruct(), EFieldIterationFlags::None)) if (p->GetName() == STR("DamageAmount")) *reinterpret_cast<float*>(a.data() + in->GetOffset_Internal() + p->GetOffset_Internal()) = 7;
+        maker->ProcessEvent(make, a.data());
+        std::memcpy(b.data() + to->GetOffset_Internal(), a.data() + from->GetOffset_Internal(), static_cast<size_t>(to->GetSize()));
+        if (FProperty* p = apply->FindProperty(FName(STR("Applier"), FNAME_Add))) *reinterpret_cast<UObject**>(b.data() + p->GetOffset_Internal()) = by;
+        body->ProcessEvent(apply, b.data());
+        return "hit a teammate's body with " + plain(make->GetName());
+    }
+    if (what == "item" || what == "chest") { // the nearest one still there
+        UObject* o = what == "item" ? closest(STR("ItemPickup_Base_C"), at, [](UObject* x) { return toVec(static_cast<AActor*>(x)->K2_GetActorLocation()).length() > 1 && !plain(x->GetName()).ends_with("_C") && plain(x->GetName()).find("_C_214") == std::string::npos && !flag(x, STR("IsADrop")) && !flag(x, STR("TransientPickup")) && !flag(x, STR("Acquired")) && !plain(x->GetName()).empty(); })
+                                    : closest(STR("Chest_C"), at, [](UObject* x) { Call s(x, STR("GetSavableActorDataAtIndex")); return s.run() && !s.get<bool>(STR("ValueAsBool")); });
+        if (!o) return "no " + what;
+        const bool ok = what == "item" ? Call(o, STR("Interact")).set(STR("PlayerInteracting"), static_cast<UObject*>(me)).run() : Call(o, STR("Open")).run();
+        return (ok ? "took " : "could not take ") + plain(o->GetName()) + " " + std::to_string(int((placeOf(o) - at).length() / 100)) + " m away";
+    }
+    if (what == "stock") { // how much this player carries
+        Call get(UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Game/Blueprints/ActiveSaveGetter.Default__ActiveSaveGetter_C")), STR("GetCurrentlyActiveSave"));
+        get.set(STR("__WorldContext"), static_cast<UObject*>(me));
+        UObject* save = get.run() ? get.get<UObject*>(STR("Save")) : nullptr;
+        const auto* map = save ? save->GetValuePtrByPropertyNameInChain<uint8_t>(STR("InventoryContents")) : nullptr;
+        if (!map) return "no inventory";
+        struct Item { UObject* what; int32 count, pad, next, index; };
+        const auto* items = *reinterpret_cast<Item* const*>(map); const int32 n = *reinterpret_cast<const int32*>(map + 8), room = *reinterpret_cast<const int32*>(map + 52);
+        int32 kinds = 0, total = 0; std::string names;
+        for (int32 i = 0; i < n && n < 5000; ++i) if (items[i].what && items[i].count > 0 && items[i].count < 1'000'000) { ++kinds; total += items[i].count; names += " " + plain(items[i].what->GetName()) + "x" + std::to_string(items[i].count); }
+        return "carries " + std::to_string(total) + " things of " + std::to_string(kinds) + " kinds (free " + std::to_string(room) + "):" + names;
+    }
+    if (what == "flags") { // which bosses this player's save calls beaten
+        std::string s = "beaten:";
+        UObject* saves = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Game/Blueprints/SaveFunctions.Default__SaveFunctions_C"));
+        if (!saves) { std::vector<UObject*> m; UObjectGlobals::FindObjects(1, STR("SaveFunctions_C"), nullptr, m, 0, 0, false); if (!m.empty()) saves = m[0]; }
+        for (const auto* n : {STR("BlackRobotsDefeated"), STR("RedLordsDead"), STR("DemonBossesKilled"), STR("WitchSkeletonKilled"), STR("ShrineBossKilled"), STR("NecronimiconDefeated"), STR("NecronomiconDefeated"), STR("WhaleKingIsDead"), STR("SZWhaleKingIsDead"), STR("BridgeLordDead"), STR("ROSDragonDead"), STR("BloodDuoDefeated"), STR("RoyalDuoDefeated"), STR("EvilFishWifeDefeated"), STR("QueenDead"), STR("Ending1Complete"), STR("SkullRitualCompleted")}) {
+            Call get(saves, STR("GetNamedSaveData"));
+            get.set(STR("Name"), FName(n, FNAME_Add)).set(STR("__WorldContext"), static_cast<UObject*>(me));
+            if (!get.run()) return "the save could not be asked";
+            if (get.get<int32>(STR("Value")) > 0) s += " " + plain(n);
+        }
+        return s;
+    }
+    if (what == "finish") { // the blow or grab that ends a boss left on its knees
+        UObject* o = closest(STR("EnemyBase_C"), at, [&](UObject* x) { if (!flag(x, STR("DeathIsSuspended"))) return false; Call i(x, STR("GetInteractInfo")); i.set(STR("InteractingPlayer"), static_cast<UObject*>(me)); return i.run() && i.get<bool>(STR("IsInteractible")); });
+        if (!o) return "nobody to finish";
+        Call can(o, STR("GetInteractInfo")); can.set(STR("InteractingPlayer"), static_cast<UObject*>(me));
+        const bool open = can.run() && can.get<bool>(STR("IsInteractible"));
+        const bool ok = open && Call(o, STR("Interact")).set(STR("PlayerInteracting"), static_cast<UObject*>(me)).run();
+        return (ok ? "finished " : open ? "could not finish " : "nothing to do for ") + plain(o->GetName()) + " " + std::to_string(int((placeOf(o) - at).length())) + " away";
+    }
+    if (what == "close") { // the message after that, read and closed
+        UObject* o = closest(STR("EnemyBase_C"), at, [](UObject* x) { return flag(x, STR("DeathIsSuspended")); });
+        for (const auto* n : {STR("killforreal"), STR("Ended")}) if (o && o->GetFunctionByNameInChain(n)) return (Call(o, n).run() ? "finished for good " : "could not close ") + plain(o->GetName());
+        return "nothing to close";
+    }
+    if (what == "items") {
+        std::vector<UObject*> found; UObjectGlobals::FindAllOf(STR("ItemPickup_Base_C"), found);
+        std::sort(found.begin(), found.end(), [&](UObject* a, UObject* b) { return (placeOf(a) - at).length() < (placeOf(b) - at).length(); });
+        std::string s = std::to_string(found.size()) + " items:";
+        for (size_t i = 0; i < found.size() && i < 25; ++i) { UObject* x = found[i]; s += "\n    item " + plain(x->GetName()) + " in " + plain(x->GetOuterPrivate()->GetOuterPrivate()->GetName()) + " " + std::to_string(int((placeOf(x) - at).length() / 100)) + " m" + (toVec(static_cast<AActor*>(x)->K2_GetActorLocation()).length() > 1 ? "" : " not shown") + (flag(x, STR("IsADrop")) ? " drop" : "") + (flag(x, STR("TransientPickup")) ? " transient" : "") + (flag(x, STR("Acquired")) ? " acquired" : ""); }
+        return s;
+    }
+    if (what == "inspect") { // every property of the first few objects of a class
+        std::vector<UObject*> found; UObjectGlobals::FindAllOf(StringType(arg.begin(), arg.end()).c_str(), found);
+        std::string s = std::to_string(found.size()) + tail;
+        for (size_t i = 0; i < found.size() && i < 4; ++i) {
+            s += "\n    " + plain(found[i]->GetFullName());
+            for (UStruct* c = found[i]->GetClassPrivate(); c; c = c->GetSuperStruct()) for (FProperty* p : TFieldRange<FProperty>(c, EFieldIterationFlags::None)) {
+                const auto type = plain(p->GetClass().GetName()); const auto* v = p->ContainerPtrToValuePtr<uint8_t>(found[i]);
+                s += "\n      ." + plain(p->GetName()) + " " + type + " " + std::to_string(p->GetSize()) + " @" + std::to_string(p->GetOffset_Internal());
+                if (type == "ObjectProperty") { auto* o = *reinterpret_cast<UObject* const*>(v); s += o ? " " + plain(o->GetName()) : " null"; }
+                if (type == "ArrayProperty") s += " of " + std::to_string(*reinterpret_cast<const int32*>(v + 8));
+            }
+        }
+        return s;
+    }
+    if (what == "scene") {
+        UObject* o = nullptr; std::vector<UObject*> found; UObjectGlobals::FindAllOf(STR("SecretSkullRitual_BP_C"), found); if (!found.empty()) o = found[0];
+        if (!o) return "no ritual";
+        Call(o, STR("BndEvt__SecretSkullRitual_BP_Sphere_K2Node_ComponentBoundEvent_0_ComponentBeginOverlapSignature__DelegateSignature")).set(STR("OtherActor"), static_cast<UObject*>(me)).run();
+        return std::string("walked into the ritual: ") + (objectProperty(me, STR("CurrentCutsceneManager")) ? "it began" : "nothing");
+    }
+    if (what == "watch") return objectProperty(me, STR("CurrentCutsceneManager")) ? "watching " + plain(objectProperty(me, STR("CurrentCutsceneManager"))->GetName()) : "watching nothing";
+    if (what == "remember") { // a fact in this player's save: <name> <value>
+        const auto cut = arg.find(' '); const std::string name = arg.substr(0, cut); const int32 value = cut == std::string::npos ? 1 : std::atoi(arg.c_str() + cut);
+        std::vector<UObject*> m; UObjectGlobals::FindObjects(1, STR("SaveFunctions_C"), nullptr, m, 0, 0, false);
+        UObject* saves = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Game/Blueprints/SaveSystem/SaveFunctions.Default__SaveFunctions_C"));
+        if (!saves && !m.empty()) saves = m[0];
+        return (Call(saves, STR("SaveNamedData")).set(STR("Name"), FName(StringType(name.begin(), name.end()).c_str(), FNAME_Add)).set(STR("Data"), value).set(STR("RefreshQuestStates"), true).set(STR("__WorldContext"), static_cast<UObject*>(me)).run() ? "remembers " : "could not remember ") + arg;
+    }
+    if (what == "skip") { UObject* m = objectProperty(me, STR("CurrentCutsceneManager")); return m && Call(m, STR("SkipCutscene")).run() ? "skipped the scene" : "no scene to skip"; }
+    return "? " + all;
+}
+} // namespace qdp

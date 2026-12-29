@@ -15,7 +15,7 @@
 #include <optional>
 
 namespace qdp {
-struct LocalPlayer { Vec3 pos, vel; float yaw = 0, health = 0, maxHealth = 100; uint32_t level = 0; bool falling = false; float lastAttack = 0; };
+struct LocalPlayer { Vec3 pos, vel; float yaw = 0, health = 0, maxHealth = 100; uint32_t level = 0; bool falling = false; float lastAttack = 0; bool watching = false; }; // watching: a cutscene
 
 uint32_t hashOf(RC::Unreal::UObject* o); // the same in every game for what the level itself holds
 
@@ -23,7 +23,7 @@ class Game {
 public:
     RC::Unreal::AActor* pawn(double now);
     std::optional<LocalPlayer> localPlayer(double now); // nothing while there is no pawn (loading)
-    void hurtLocalPlayer(double now, float amount);
+    bool hurtLocalPlayer(double now, const Hurt& hurt); // false if nothing can hurt them now
     std::string levelName(double now);  // "" while loading
     bool pressed(double now, const wchar_t* key); // by the person at this PC, this frame; also a gamepad's
     void takeInput(double now, bool on); // on: the player's character ignores keys
@@ -35,6 +35,10 @@ public:
     void walk(double now, Vec3 way);  // for tests
     void look(double now, Vec3 at);   // for tests
     void moveTo(double now, Vec3 at);
+    // The game keeps only the parts of the map around the player loaded, so a long way needs the other area first.
+    uint32_t area(double now);                 // hash of the name of the one here; 0 if unknown
+    bool enterArea(double now, uint32_t area); // begins loading it; false if there is no such area
+    bool loadingArea(double now);
     void setHealth(double now, float health); // for tests                        // for tests
     void stepForward(double now, float distance);            // for tests
     // Copies the save files aside. Returns the folder, or nothing if there was nothing to copy.
@@ -42,8 +46,9 @@ public:
     int dissect(const std::filesystem::path& to, const std::vector<std::string>& load); // developer builds only
     static std::string build();                         // identifies the game version
 private:
-    RC::Unreal::FWeakObjectPtr controller;
+    RC::Unreal::FWeakObjectPtr controller, areas;
     double nextSearch = 0;
+    RC::Unreal::UObject* areaManager(double now);
     friend class TeammateBody;
     friend class Targeting;
     friend class Shots;
@@ -80,9 +85,15 @@ public:
     void receive(const EnemyAnim& anim);            // joined
     void receive(const EnemyBatch& batch, double now);                                            // joined
     void follow(double now, uint32_t level, Vec3 me);                                                      // joined, every frame
-    std::function<void(uint32_t id, float amount, float stagger)> onHit; // joined: this player hurt an enemy
+    std::function<void(const EnemyHit& hit)> onHit; // joined: this player hurt an enemy
     // Host: applies a joined player's hit. Returns the enemy and the share of its health, or null if refused.
     void hitSteps(RC::Unreal::UObject* enemy);
+    // Whoever listens for hits on this enemy (its health bar, its helpers) hears of one made in another game.
+    static void tellOfHit(RC::Unreal::UObject* enemy, float amount);
+    static inline bool telling = false; // while doing so
+    std::vector<Stage> stages();                     // host: bosses whose fight has moved on since the last call
+    void stagesAgain() { told.clear(); }             // someone new has to hear them all
+    void receive(const Stage& s) { stage[s.id] = s; } // joined
     int staggers = 0;
     std::pair<RC::Unreal::UObject*, float> takeHit(const EnemyHit& hit, Vec3 player);
     std::function<void(RC::Unreal::UObject*, uint32_t id)> onSavable; // scan came across a door, a lever, ...
@@ -91,7 +102,13 @@ public:
     void receive(const Summon& s, double now);       // joined
     std::vector<EnemyBatch> missing(double now, uint32_t level, Vec3 host); // host: the ones that do not exist here
     static bool isSpawner(RC::Unreal::UObject* o);
-    bool wake(const Wake& w);                        // host
+    static bool isBoss(RC::Unreal::UObject* spawner);
+    bool wake(const Wake& w, RC::Unreal::AActor* me);
+    // Joined: a boss's fight has begun. It begins here too once this player is close.
+    void receive(const Wake& w, double now) { if (starts.size() < 20) starts.push_back({w, now}); }
+    // The starts of boss fights that could not happen here yet. near_: where the players are, this one first.
+    void begin(double now, const std::vector<Vec3>& near_, RC::Unreal::AActor* me, bool joined);
+    int begunHere = 0;
     std::string trial(const std::string& what, RC::Unreal::AActor* me, Vec3 at); // for tests
     std::string wakeNearest(Vec3 to);                // for tests
     static bool inBossFight(RC::Unreal::UObject* enemy);
@@ -118,12 +135,16 @@ public:
     double showing() const { return shownNow; } // joined: the moment of the host's game now shown
     struct Stats { int fromHost = 0, matched = 0, unplaced = 0; float firstGap = 0, gap = 0, farthest = 0; uint32_t which = 0; } stats;           // gaps in cm, averages
 private:
-    struct Track { Interpolator motion; double heard = 0; double diedAt = -1e9; bool dead = false, killed = false, driven = false; float firstGap = -1, hostHp = 0, hp = -1; double hitAt = -1e9; std::string hold; float holdRate = 1; int killTries = 0; double nextKill = 0; bool awake = false, boss = false, shownAwake = false; Vec3 at; double lacking = 0, nextSpawn = 0; int spawnTries = 0; RC::Unreal::FWeakObjectPtr enemy; };
+    struct Track { Interpolator motion; double heard = 0; double diedAt = -1e9; bool dead = false, killed = false, driven = false; float firstGap = -1, hostHp = 0, hp = -1; double hitAt = -1e9; std::string hold; float holdRate = 1; int killTries = 0; double nextKill = 0; bool awake = false, boss = false, shownAwake = false; Vec3 at; double lacking = 0, nextSpawn = 0, nextStage = 0; std::optional<float> sword; int spawnTries = 0; RC::Unreal::FWeakObjectPtr enemy; };
     std::map<uint32_t, RC::Unreal::FWeakObjectPtr> spawners; // and enemies placed in the level without one
     std::map<uint32_t, Track> tracks;
     struct Seen { RC::Unreal::FWeakObjectPtr enemy; Vec3 pos; std::string montage; float position = 0; bool holding = false; int repeats = 0; double began = 0, told = 0; };
     RemoteClock clock{1.0 / 15};
     std::vector<EnemyAnim> waiting; // joined: animations whose moment has not come yet
+    std::map<uint32_t, Stage> stage, told; // joined: as heard; host: as sent
+    std::vector<std::pair<Wake, double>> starts;
+    double scanTook = 0, scanBegan = 0; int objectsSeen = 0; // for the log
+    std::map<uint32_t, double> shownSince; // spawners whose part of the map is there, and since when
     std::map<uint32_t, Seen> seen; // host: the enemies reported last
     uint32_t indexedLevel = 0;
     double shownNow = 0;
@@ -158,6 +179,7 @@ public:
     void receive(const ShotEnd& e);
     void follow(Game& game, double now, double show, uint32_t level, Enemies& enemies); // joined, every frame
     void record(std::ostream& out, double at) const;                // for tests
+    static const std::vector<Effect>* effectsOf(RC::Unreal::UObject* copy); // what the host's one does to whom it hits
     bool trace = false; // for tests: log what becomes of each
     int count = 0, failed = 0, removed = 0;
     float worst = 0;
@@ -179,7 +201,8 @@ private:
 
 // Doors, levers, lifts and barricades. The game records what happens to them through one function of their common base
 // class; the same change is recorded in the other games, and the object is then told to look like its record.
-// Pickups are left alone: everyone finds their own.
+// Chests open for everyone, and what a player picks up from its place in the level everyone gets, once.
+// What enemies drop is left alone: each game drops its own.
 class World {
 public:
     ~World() { if (active == this) active = nullptr; }
@@ -193,7 +216,9 @@ public:
     std::string test(Vec3 near_);                                // for tests: changes the nearest object; its name
     std::string look(uint32_t id);                               // for tests
     std::string census();                                        // for tests
-    int sent = 0, applied = 0;
+    int sent = 0, applied = 0, items = 0, owned = 0, unread = 0; // owned: a shared item this player already had
+    size_t later() const { return waiting.size(); } // changes to things that are not loaded here yet
+    bool shareItems = true;
     uint32_t last = 0;
     static RC::Unreal::UClass* base();
 private:
@@ -204,7 +229,9 @@ private:
     std::vector<Made> made;
     std::vector<WorldChange> waiting, all;
     void remember(const WorldChange& c);
-    static bool shared(RC::Unreal::UObject* o);
+    enum class Kind { Own, Way, Item, Chest }; // Own: never shared
+    static Kind kindOf(RC::Unreal::UObject* o);
+    bool shared(RC::Unreal::UObject* o) const { const Kind k = kindOf(o); return k == Kind::Way || (k != Kind::Own && shareItems); }
 };
 
 class Targeting {
@@ -212,15 +239,17 @@ public:
     ~Targeting() { active = nullptr; }
     struct Player { bool present = false; Vec3 pos; float yaw = 0, health = 0; };
     bool fighting(int player) const; // is an enemy awake and after this player?
-    std::function<void(int player, float amount)> onHurt; // an enemy hurt a teammate's body
+    std::function<void(int player, const Hurt& hurt)> onHurt; // an enemy hurt a teammate's body
     void update(Game& game, double now, const std::array<Player, kMaxPlayers>& players, Enemies* choose); // [0] is the host
     void hit(RC::Unreal::UObject* enemy, int player, float share, double now);
+    void affect(RC::Unreal::UObject* body, const std::vector<Effect>& effects); // a hit on a teammate's body does this
     void stop();
     std::string status() const; // for the log
     std::string awake() const;  // for tests: the state of every enemy that is fighting
 private:
     struct Choice { RC::Unreal::FWeakObjectPtr enemy; Threat threat; int player = 0; double seen = 0; bool attacking = false, sightOurs = false; };
     std::array<RC::Unreal::FWeakObjectPtr, kMaxPlayers> bodies;
+    std::array<std::vector<Effect>, kMaxPlayers> suffered;
     std::unordered_map<RC::Unreal::UObject*, Choice> choices;
     RC::Unreal::FWeakObjectPtr hostPawn;
     double nextSpawn = 0;

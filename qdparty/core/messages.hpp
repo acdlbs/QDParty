@@ -8,7 +8,24 @@ namespace qdp {
 constexpr float kWorldLimit = 4'000'000.f; // 40 km: anything further is a bad packet
 inline bool sane(Vec3 v) { return std::abs(v.x) < kWorldLimit && std::abs(v.y) < kWorldLimit && std::abs(v.z) < kWorldLimit; }
 
-enum class Msg : uint8_t { PlayerState = 1, ShotSpawn, ShotStates, ShotEnd, Enemies, Hurt, EnemyHit, EnemyAnim, WorldChange, HazardSpawn, HazardStates, HazardEnd, Summon, Rest, Wake };
+enum class Msg : uint8_t { PlayerState = 1, ShotSpawn, ShotStates, ShotEnd, Enemies, Hurt, EnemyHit, EnemyAnim, WorldChange, HazardSpawn, HazardStates, HazardEnd, Summon, Rest, Wake, Stage, Scene };
+
+// What a hit does besides its damage. Every one is something the game does to its own player.
+struct Effect {
+    enum Kind : uint8_t { Poison, Heavy, Sticky, Weaken, Disease, Knockdown, Fire, MagicPoison, GemCurse, Binding, Wound, Last = Wound };
+    Kind kind = Poison;
+    float amount = 0; // Knockdown: which fall; Fire, MagicPoison, Wound: how much
+};
+constexpr size_t kMaxEffects = 11;
+inline void writeEffects(Writer& w, const std::vector<Effect>& v) {
+    const size_t n = std::min(v.size(), kMaxEffects); w.num(static_cast<uint8_t>(n));
+    for (size_t i = 0; i < n; ++i) { w.num(static_cast<uint8_t>(v[i].kind)); w.num(v[i].amount); }
+}
+inline bool readEffects(Reader& r, std::vector<Effect>& v) {
+    const size_t n = r.num<uint8_t>(); if (!r.ok || n > kMaxEffects) return false;
+    for (size_t i = 0; i < n; ++i) { const auto k = r.num<uint8_t>(); const float a = r.num<float>(); if (!r.ok || k > Effect::Last || !(a >= 0 && a <= 10'000)) return false; v.push_back({static_cast<Effect::Kind>(k), a}); }
+    return true;
+}
 
 struct PlayerState {
     double sent = 0;    // the sender's clock
@@ -19,14 +36,16 @@ struct PlayerState {
     float raise = 0;    // how far a teammate has got, 0 to 1
     bool falling = false;
     uint32_t attacks = 0; // counts up with every attack
+    bool watching = false; // a cutscene: nothing can hurt them
+    uint32_t area = 0;     // hash of the name of the part of the map that is loaded around them
     Bytes encode() const {
         Writer w; w.num(static_cast<uint8_t>(Msg::PlayerState)); w.num(sent); w.num(level); w.vec(pos); w.vec(vel);
-        w.num(yaw); w.num(pitch); w.num(health); w.num(maxHealth); w.num(static_cast<uint8_t>(down)); w.num(raise); w.num(static_cast<uint8_t>(falling)); w.num(attacks); return w.out;
+        w.num(yaw); w.num(pitch); w.num(health); w.num(maxHealth); w.num(static_cast<uint8_t>(down)); w.num(raise); w.num(static_cast<uint8_t>(falling)); w.num(attacks); w.num(static_cast<uint8_t>(watching)); w.num(area); return w.out;
     }
     static std::optional<PlayerState> decode(Reader& r) {
         PlayerState s; s.sent = r.num<double>(); s.level = r.num<uint32_t>(); s.pos = r.vec(); s.vel = r.vec();
         s.yaw = r.num<float>(); s.pitch = r.num<float>(); s.health = r.num<float>(); s.maxHealth = r.num<float>();
-        s.down = r.num<uint8_t>() != 0; s.raise = r.num<float>(); s.falling = r.num<uint8_t>() != 0; s.attacks = r.num<uint32_t>();
+        s.down = r.num<uint8_t>() != 0; s.raise = r.num<float>(); s.falling = r.num<uint8_t>() != 0; s.attacks = r.num<uint32_t>(); s.watching = r.num<uint8_t>() != 0; s.area = r.num<uint32_t>();
         if (!r.done() || !sane(s.pos) || !sane(s.vel)) return std::nullopt;
         return s;
     }
@@ -38,8 +57,9 @@ struct ShotSpawn {
     std::string cls; // Blueprint class path; must be a game enemy projectile
     Vec3 pos, vel;
     float damage = 0;
+    std::vector<Effect> effects = {};
     Bytes encode() const {
-        Writer w; w.num(static_cast<uint8_t>(Msg::ShotSpawn)); w.num(sent); w.num(id); w.num(level); w.num(enemy); w.str(cls, 200); w.vec(pos); w.vec(vel); w.num(damage);
+        Writer w; w.num(static_cast<uint8_t>(Msg::ShotSpawn)); w.num(sent); w.num(id); w.num(level); w.num(enemy); w.str(cls, 200); w.vec(pos); w.vec(vel); w.num(damage); writeEffects(w, effects);
         return w.out;
     }
     static bool allowedClass(const std::string& c) {
@@ -49,7 +69,7 @@ struct ShotSpawn {
     }
     static std::optional<ShotSpawn> decode(Reader& r) {
         ShotSpawn s; s.sent = r.num<double>(); s.id = r.num<uint32_t>(); s.level = r.num<uint32_t>(); s.enemy = r.num<uint32_t>(); s.cls = r.str(200); s.pos = r.vec(); s.vel = r.vec(); s.damage = r.num<float>();
-        if (!r.done() || !(s.damage >= 0 && s.damage <= 10'000) || !sane(s.pos) || !sane(s.vel) || !allowedClass(s.cls)) return std::nullopt;
+        if (!readEffects(r, s.effects) || !r.done() || !(s.damage >= 0 && s.damage <= 10'000) || !sane(s.pos) || !sane(s.vel) || !allowedClass(s.cls)) return std::nullopt;
         return s;
     }
 };
@@ -109,16 +129,22 @@ struct EnemyBatch {
 // Host to one player: an enemy hurt you.
 struct Hurt {
     float amount = 0;
-    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::Hurt)); w.num(amount); return w.out; }
-    static std::optional<Hurt> decode(Reader& r) { Hurt h; h.amount = r.num<float>(); if (!r.done() || !(h.amount > 0) || h.amount > 100'000) return std::nullopt; return h; }
+    std::vector<Effect> effects = {};
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::Hurt)); w.num(amount); writeEffects(w, effects); return w.out; }
+    static std::optional<Hurt> decode(Reader& r) {
+        Hurt h; h.amount = r.num<float>();
+        if (!readEffects(r, h.effects) || !r.done() || !(h.amount >= 0) || h.amount > 100'000 || (h.amount == 0 && h.effects.empty())) return std::nullopt;
+        return h;
+    }
 };
 
 // A joined player to the host: I took this much health off your enemy.
 struct EnemyHit {
     uint32_t id = 0;
     float amount = 0, stagger = 0; // stagger: how much closer it is to losing its balance
-    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::EnemyHit)); w.num(id); w.num(amount); w.num(stagger); return w.out; }
-    static std::optional<EnemyHit> decode(Reader& r) { EnemyHit h; h.id = r.num<uint32_t>(); h.amount = r.num<float>(); h.stagger = r.num<float>(); if (!r.done() || !(h.amount > 0) || h.amount > 100'000 || !(h.stagger >= 0) || h.stagger > 100'000) return std::nullopt; return h; }
+    float special = 0;             // the part done with the one weapon that changes how the last fight goes
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::EnemyHit)); w.num(id); w.num(amount); w.num(stagger); w.num(special); return w.out; }
+    static std::optional<EnemyHit> decode(Reader& r) { EnemyHit h; h.id = r.num<uint32_t>(); h.amount = r.num<float>(); h.stagger = r.num<float>(); h.special = r.num<float>(); if (!r.done() || !(h.special >= 0) || h.special > 100'000 || !(h.amount > 0) || h.amount > 100'000 || !(h.stagger >= 0) || h.stagger > 100'000) return std::nullopt; return h; }
 };
 
 // Host to everyone: an enemy began an animation (an attack, a stagger), or stopped one (empty name).
@@ -169,8 +195,9 @@ struct HazardSpawn {
     std::string cls;
     Vec3 pos, rot, scale{1, 1, 1}; // rot: pitch, yaw, roll
     std::vector<Prop> props;
+    std::vector<Effect> effects = {};
     Bytes encode() const {
-        Writer w; w.num(static_cast<uint8_t>(Msg::HazardSpawn)); w.num(sent); w.num(id); w.num(level); w.num(enemy); w.str(cls, 200); w.vec(pos); w.vec(rot); w.vec(scale);
+        Writer w; w.num(static_cast<uint8_t>(Msg::HazardSpawn)); w.num(sent); w.num(id); w.num(level); w.num(enemy); w.str(cls, 200); w.vec(pos); w.vec(rot); w.vec(scale); writeEffects(w, effects);
         const size_t count = w.out.size(); w.num(uint8_t{0}); uint8_t n = 0;
         for (const auto& p : props) {
             if (n == kMaxProps || w.out.size() + 2 + p.name.size() + p.text.size() + 16 > 1000) break; // one packet
@@ -187,6 +214,7 @@ struct HazardSpawn {
     }
     static std::optional<HazardSpawn> decode(Reader& r) {
         HazardSpawn s; s.sent = r.num<double>(); s.id = r.num<uint32_t>(); s.level = r.num<uint32_t>(); s.enemy = r.num<uint32_t>(); s.cls = r.str(200); s.pos = r.vec(); s.rot = r.vec(); s.scale = r.vec();
+        if (!readEffects(r, s.effects)) return std::nullopt;
         const size_t n = r.num<uint8_t>(); if (!r.ok || n > kMaxProps) return std::nullopt;
         for (size_t i = 0; i < n; ++i) {
             Prop p; p.name = r.str(60); const auto k = r.num<uint8_t>(); if (!r.ok || k > Prop::Last) return std::nullopt; p.kind = static_cast<Prop::Kind>(k);
@@ -252,12 +280,34 @@ struct Rest {
     }
 };
 
-// A joined player walked into a trap or a boss's arena: the host's enemy has to wake up.
+// A player set off a trap or a boss. A joined player tells the host, whose enemy has to wake up; the start of a boss
+// fight goes to everyone, because doors, music and helpers belong to each game's own copy of it.
 struct Wake {
+    // Enemy: its spawner woke it. Spawner: that was switched on. Fight, Bridge, Book: the starts some bosses have
+    // of their own. Shield: the last boss's shield was broken.
+    enum Kind : uint8_t { Enemy, Spawner, Fight, Bridge, Book, Shield, Last = Shield };
     uint32_t level = 0, id = 0; // id: the spawner
-    bool whole = false;         // the spawner was switched on, not only its enemy woken
-    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::Wake)); w.num(level); w.num(id); w.num(static_cast<uint8_t>(whole)); return w.out; }
-    static std::optional<Wake> decode(Reader& r) { Wake s; s.level = r.num<uint32_t>(); s.id = r.num<uint32_t>(); s.whole = r.num<uint8_t>() != 0; if (!r.done()) return std::nullopt; return s; }
+    Kind kind = Enemy;
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::Wake)); w.num(level); w.num(id); w.num(static_cast<uint8_t>(kind)); return w.out; }
+    static std::optional<Wake> decode(Reader& r) { Wake s; s.level = r.num<uint32_t>(); s.id = r.num<uint32_t>(); const auto k = r.num<uint8_t>(); if (!r.done() || k > Last) return std::nullopt; s.kind = static_cast<Kind>(k); return s; }
+};
+
+// Host to everyone: how far a boss's fight has come. Its health alone does not say.
+struct Stage {
+    uint32_t id = 0;
+    int32_t state = 0, part = 0;
+    bool special = false; // beaten far enough with the one weapon that leads to the other ending
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::Stage)); w.num(id); w.num(state); w.num(part); w.num(static_cast<uint8_t>(special)); return w.out; }
+    static std::optional<Stage> decode(Reader& r) { Stage s; s.id = r.num<uint32_t>(); s.state = r.num<int32_t>(); s.part = r.num<int32_t>(); s.special = r.num<uint8_t>() != 0; if (!r.done() || s.state < 0 || s.state > 20 || s.part < 0 || s.part > 20) return std::nullopt; return s; }
+};
+
+// A player began a cutscene that belongs to the story: everyone sees it. The ones after a boss begin by themselves.
+struct Scene {
+    enum Kind : uint8_t { Ritual, Banish, Eat, Last = Eat };
+    uint32_t level = 0;
+    Kind kind = Ritual;
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::Scene)); w.num(level); w.num(static_cast<uint8_t>(kind)); return w.out; }
+    static std::optional<Scene> decode(Reader& r) { Scene s; s.level = r.num<uint32_t>(); const auto k = r.num<uint8_t>(); if (!r.done() || k > Last) return std::nullopt; s.kind = static_cast<Kind>(k); return s; }
 };
 
 // How many times fewer damage a boss takes with this many players. Below the number of players, so that a party

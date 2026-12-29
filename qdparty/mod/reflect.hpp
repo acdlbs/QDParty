@@ -57,4 +57,10 @@ bool flag(UObject* o, const TCHAR* name);
 std::string pathOf(UObject* o);               // "/Game/.../Name.Name"
 bool setObject(UObject* o, const TCHAR* name, UObject* value);
 uint32_t nameHash(const StringType& s);
+std::vector<Effect> effectsIn(const uint8_t* damage, UStruct* type);  // of one of the game's damage structs
+std::vector<Effect> effectsOf(UObject* o, const TCHAR* setting);      // of the damage struct in this property
+void addEffects(std::vector<Effect>& to, const std::vector<Effect>& more);
+void tryGoOn(AActor* me); // for tests, every frame
+std::string tryOut(const std::string& what, AActor* me, Vec3 at); // for tests
+void giveEffects(UObject* player, const std::vector<Effect>& effects);
 } // namespace qdp
