@@ -202,6 +202,7 @@ class QDParty final : public CppUserModBase {
     int goingTo = -1;       // the teammate this player is on the way to, while the part of the map around them loads
     qdp::Vec3 goingFrom;
     double goingSince = 0;
+    uint32_t areaFrom = 0; bool goingBack = false; // the teammate was gone: the part of the map this player came from again
     float localLoss = 0, lastHealth = -1, shownHealth = -1; // health lost to anything but what the host passed on
     static constexpr float kRaiseReach = 250;
     double nextChoice = 0;
@@ -232,7 +233,7 @@ class QDParty final : public CppUserModBase {
 public:
     QDParty() {
         ModName = STR("QDParty");
-        ModVersion = STR("0.15.0");
+        ModVersion = STR("0.15.1");
         ModDescription = STR("Co-op for Queen's Domain");
         const Input::Handler::ModifierKeyArray ctrl{Input::ModifierKey::CONTROL};
         register_keydown_event(Input::Key::F5, ctrl, [this] { command = Host; });
@@ -421,6 +422,7 @@ private:
         proceed(now);
         reconnect(now);
         menu(now);
+        if (shown == qdp::Session::State::Joining) if (const auto me = game.localPlayer(now)) enemies.scan(me->level); // it forgets what it heard when the level is a new one
         session.update(now);
         connection.flush();
         using S = qdp::Session::State;
@@ -446,7 +448,7 @@ private:
             } else if (shown == S::Hosting || shown == S::Joined) { shots.start(shown == S::Hosting); hazards.start(shown == S::Hosting); rules.start(shown == S::Hosting); bossHealth = Settings::load().bossHealth; { const auto s = Settings::load(); world.shareItems = s.shareItems; showPing = s.showPing; pingKey = wide(s.pingKey); pingPad = wide(s.pingPad); } mortality.start(); world.start(); }
             if (const double d = Settings::testing() ? Settings::load().testDownTime : 0; d > 0) mortality.rule.firstTime = mortality.rule.leastTime = d;
         }
-        if (shown != S::Hosting && shown != S::Joined) { hud.small = now < noticeUntil ? notice : std::string{}; return; }
+        if (shown != S::Hosting && shown != S::Joined) { hud.small = now < noticeUntil ? notice : std::string{}; if (goingTo >= 0 && game.pawn(now)) goOn(now); return; }
         const auto me = game.localPlayer(now);
         if (me) enemies.scan(me->level);
         party(me, now);
@@ -580,7 +582,7 @@ private:
             if (t0.testWake && !testWoken && now - describedAt > 4) { testWoken = true; log("test: walked into the reach of " + enemies.wakeNearest(me->pos)); }
             { // TestTrials=8 summon,14 lose: seconds after the start, and what
                 static std::vector<std::pair<double, std::string>> trials = [] { std::vector<std::pair<double, std::string>> v; std::stringstream in(t0.testTrials); for (std::string p; std::getline(in, p, ',');) v.push_back({std::atof(p.c_str()), p.substr(p.find(' ') + 1)}); return v; }();
-                if (!trials.empty() && now - describedAt > trials.front().first) { const auto what = trials.front().second; trials.erase(trials.begin()); if (what == "ping") pingAsked = true; else if (what.starts_with("gallery ")) { int first = 0; char w[16]{}; if (std::sscanf(what.c_str(), "gallery %d %15s", &first, w) == 2) { gallery = {first, w}; galleryAt = me->pos; galleryYaw = me->yaw; ++galleryHits; } } else if (what == "visit item") { if (const auto to = world.nearest(me->pos)) game.moveTo(now, *to + qdp::Vec3{120, 60, 90}); } else if (what.starts_with("look player ") || what.starts_with("side player ")) { auto& t = team[static_cast<size_t>(what.back() - '1') % team.size()]; if (qdp::Interpolator::Sample s; t.motion.sample(t.clock.show(now), s)) { game.moveTo(now, s.pos + (what[0] == 's' ? qdp::Vec3{-150, 330, 20} : qdp::Vec3{-150, -330, 20})); game.look(now, s.pos); } } else if (what.starts_with("look ")) { const auto to = what == "look enemy" ? enemies.nearest(me->pos) : what == "look item" ? world.nearest(me->pos) : std::nullopt; if (to) game.look(now, *to); log("test: " + what + (to ? "" : ": nothing")); } else if (what.starts_with("tint ")) { for (auto& t : team) t.body.colour(std::stof(what.substr(5))); log("test: " + what); } else if (what == "regroup") { lastHurt = -1e9; regroup(now); } else if (what == "title") { log("test: to the title screen, slot " + std::to_string(saves.slot(game, now))); game.openLevel(now, "title_screen"); } else if (what == "beams") log("test: beams: " + beams.status()); else log("test: " + enemies.trial(what, game.pawn(now), me->pos)); }
+                if (!trials.empty() && now - describedAt > trials.front().first) { const auto what = trials.front().second; trials.erase(trials.begin()); if (what == "ping") pingAsked = true; else if (what == "host again") command = Host; else if (what == "join again") command = Join; else if (what.starts_with("accept ")) inviteWaiting = what.substr(7); else if (what.starts_with("gallery ")) { int first = 0; char w[16]{}; if (std::sscanf(what.c_str(), "gallery %d %15s", &first, w) == 2) { gallery = {first, w}; galleryAt = me->pos; galleryYaw = me->yaw; ++galleryHits; } } else if (what == "visit item") { if (const auto to = world.nearest(me->pos)) game.moveTo(now, *to + qdp::Vec3{120, 60, 90}); } else if (what.starts_with("look player ") || what.starts_with("side player ")) { auto& t = team[static_cast<size_t>(what.back() - '1') % team.size()]; if (qdp::Interpolator::Sample s; t.motion.sample(t.clock.show(now), s)) { game.moveTo(now, s.pos + (what[0] == 's' ? qdp::Vec3{-150, 330, 20} : qdp::Vec3{-150, -330, 20})); game.look(now, s.pos); } } else if (what.starts_with("look ")) { const auto to = what == "look enemy" ? enemies.nearest(me->pos) : what == "look item" ? world.nearest(me->pos) : std::nullopt; if (to) game.look(now, *to); log("test: " + what + (to ? "" : ": nothing")); } else if (what.starts_with("tint ")) { for (auto& t : team) t.body.colour(std::stof(what.substr(5))); log("test: " + what); } else if (what == "regroup") { lastHurt = -1e9; regroup(now); } else if (what == "title") { log("test: to the title screen, slot " + std::to_string(saves.slot(game, now))); game.openLevel(now, "title_screen"); } else if (what == "beams") log("test: beams: " + beams.status()); else log("test: " + enemies.trial(what, game.pawn(now), me->pos)); }
             }
             if (t0.testStall > 0) {
                 if (stallAt == 0) stallAt = now + t0.testStall;
@@ -794,14 +796,18 @@ private:
     // Waits where they are until the other part of the map is there, so that nobody falls through it.
     void goOn(double now) {
         if (goingTo < 0) return;
+        if (pawnSince > goingSince) { goingTo = -1; return; } // died, or loaded a save
         auto& t = team[static_cast<size_t>(goingTo)];
         game.moveTo(now, goingFrom);
         if (now - goingSince < 0.5 || (game.loadingArea(now) && now - goingSince < 60)) return;
         qdp::Interpolator::Sample s;
-        const bool there = now - t.heard < 5 && t.motion.sample(t.clock.show(now), s);
+        const bool there = !goingBack && now - t.heard < 5 && t.motion.sample(t.clock.show(now), s);
         if (there) game.moveTo(now, s.pos + qdp::Vec3{0, 0, 20});
-        else { notice = "Your teammate is gone"; noticeUntil = now + 3; }
-        log(there ? "went to a teammate in another area" : "the teammate was gone");
+        else if (!goingBack && areaFrom && game.area(now) != areaFrom && game.enterArea(now, areaFrom)) { // the ground here is not loaded any more
+            goingBack = true; goingSince = now;
+            return tell("Your teammate is gone: back to where you were");
+        }
+        log(there ? "went to a teammate in another area" : goingBack ? "back where this player was" : "the teammate was gone");
         goingTo = -1;
     }
 
@@ -813,7 +819,9 @@ private:
         for (auto& t : team) {
             qdp::Interpolator::Sample s;
             if (now - t.heard > 5 || t.level != me->level || t.down || t.health <= 0 || !t.motion.sample(t.clock.show(now), s)) continue;
-            if (t.area && t.area != game.area(now) && game.enterArea(now, t.area)) {
+            const uint32_t here = game.area(now);
+            if (t.area && t.area != here && game.enterArea(now, t.area)) {
+                areaFrom = here; goingBack = false;
                 goingTo = static_cast<int>(&t - &team[0]); goingFrom = me->pos; goingSince = now;
                 notice = "On the way to your teammate"; noticeUntil = now + 4;
                 return;
@@ -854,6 +862,7 @@ private:
             const auto i = qdp::Invitation::read(inviteWaiting);
             inviteWaiting.clear();
             if (!i) return tell("The invitation could not be read");
+            if (shown == qdp::Session::State::Joined && i->text() == lastJoin.text()) return; // there already
             invitation = i;
             command = Join;
         }
@@ -963,6 +972,9 @@ private:
 
     void run(int c, double now) {
         if (c == Regroup) return regroup(now);
+        using S = qdp::Session::State;
+        if (c == Host && shown == S::Hosting) return tell("You are hosting already"); // starting again would throw everybody out
+        if (c == Join && !invitation && (shown == S::Hosting || shown == S::Joined)) return tell("Leave this session first");
         waiting = None; reconnectUntil = 0;
         if (c != Join) goToTeam = false;
         if (c == Leave && shown == qdp::Session::State::Hosting) forgetLast(); // ended on purpose: a new key next time
@@ -990,6 +1002,8 @@ private:
     // Hosts or joins as soon as the save to play with is there.
     void proceed(double now) {
         if (waiting == None) return;
+        // The session before has to be cleared away first, and its goodbye has to be out.
+        if (closeSteamAt > 0 || (shown != qdp::Session::State::Idle && shown != qdp::Session::State::Failed)) return;
         if (waitingSince >= 0) {
             if (now - waitingSince > 90) { waiting = None; invitation.reset(); return tell("The save took too long to load"); }
             auto* p = game.pawn(now);
@@ -1009,17 +1023,17 @@ private:
         return {s.name, s.key, qdp::Game::build(), 25.0}; // loading a level can take over ten seconds
     }
     void host() {
-            auto config = prepare(); const auto s = Settings::load();
-            if (config.key.empty()) config.key = remembered("host"); // after a crash the friends' invitations still work
-            if (config.key.empty()) config.key = newKey();
-            remember("host", config.key);
-            key = config.key;
-            const bool udp = socket.open(s.port);
-            if (!udp && !link.ready()) return tell("UDP port " + std::to_string(s.port) + " is in use");
-            link.open = true;
-            session.host(config);
-            log((udp ? "hosting on UDP port " + std::to_string(s.port) : "hosting through Steam only: UDP port " + std::to_string(s.port) + " is in use") + ", join key " + config.key);
-            tell("Hosting. Press F9 to invite friends");
+        auto config = prepare(); const auto s = Settings::load();
+        if (config.key.empty()) config.key = remembered("host"); // after a crash the friends' invitations still work
+        if (config.key.empty()) config.key = newKey();
+        remember("host", config.key);
+        key = config.key;
+        const bool udp = socket.open(s.port);
+        if (!udp && !link.ready()) return tell("UDP port " + std::to_string(s.port) + " is in use");
+        link.open = true;
+        session.host(config);
+        log((udp ? "hosting on UDP port " + std::to_string(s.port) : "hosting through Steam only: UDP port " + std::to_string(s.port) + " is in use") + (steam.running() ? "" : ", join key " + config.key)); // with Steam the invitation has it
+        tell("Hosting. Press F9 to invite friends");
     }
     void connect(const qdp::Invitation& to, double now) {
         auto config = prepare();
@@ -1040,6 +1054,7 @@ private:
     }
 
     void receive(int from, std::span<const uint8_t> d) {
+        const auto shown = session.state(); // not as of the last frame: a boss's stage can come together with the welcome, and is sent once
         qdp::Reader r(d);
         const auto type = static_cast<qdp::Msg>(r.num<uint8_t>());
         if (type == qdp::Msg::Enemies && from == 0 && shown == qdp::Session::State::Joined) { // only the host may move enemies
@@ -1072,7 +1087,7 @@ private:
             if (Settings::testing()) log("test: player " + std::to_string(from + 1) + " woke (" + std::to_string(static_cast<int>(w->kind)) + ") " + enemies.describe(w->id) + (ok ? "" : ", but not here"));
             return;
         }
-        if (type == qdp::Msg::Stage) { if (const auto s = qdp::Stage::decode(r); s && from == 0 && shown == qdp::Session::State::Joined) enemies.receive(*s); return; }
+        if (type == qdp::Msg::Stage) { if (const auto s = qdp::Stage::decode(r); s && from == 0 && shown == qdp::Session::State::Joined) { enemies.receive(*s); if (Settings::testing()) log("test: stage heard " + std::to_string(s->state) + "." + std::to_string(s->part) + (this->shown == shown ? "" : ", with the welcome")); } return; }
         if (type == qdp::Msg::Scene) {
             const auto s = qdp::Scene::decode(r);
             const auto me = game.localPlayer(seconds());

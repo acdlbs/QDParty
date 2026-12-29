@@ -45,7 +45,7 @@ public:
     uint32_t area(double now);                 // hash of the name of the one here; 0 if unknown
     bool enterArea(double now, uint32_t area); // begins loading it; false if there is no such area
     bool loadingArea(double now);
-    void setHealth(double now, float health); // for tests                        // for tests
+    void setHealth(double now, float health); // for tests
     void stepForward(double now, float distance);            // for tests
     // Copies the save files aside. Returns the folder, or nothing if there was nothing to copy.
     std::optional<std::filesystem::path> backUpSaves();
@@ -183,8 +183,6 @@ private:
     std::map<uint32_t, RC::Unreal::FWeakObjectPtr> summoned; // made while playing without a spawner: only for choosing targets
 };
 
-// Host only: makes enemies fight every player. Each teammate gets an unseen player body for enemies to aim at,
-// and the game's questions "who do I fight?" and "where is the player?" are answered per enemy.
 // Enemy shots. The host's fly as the game made them. In a joined game a copy of the same class follows the same path,
 // shown together with the enemy that fired it, and uses the game's own hit check on that player: whether a shot hits
 // you is decided by what you saw. The host therefore ignores what shots do to teammates' bodies.
@@ -260,6 +258,8 @@ private:
     bool shared(RC::Unreal::UObject* o) const { const Kind k = kindOf(o); return k == Kind::Way || (k != Kind::Own && shareItems); }
 };
 
+// Host only: makes enemies fight every player. Each teammate gets an unseen player body for enemies to aim at,
+// and the game's questions "who do I fight?" and "where is the player?" are answered per enemy.
 class Targeting {
 public:
     ~Targeting() { active = nullptr; }

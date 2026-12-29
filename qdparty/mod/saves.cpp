@@ -39,7 +39,6 @@ bool Saves::onDisk(int n) {
     return c.run() && c.get<bool>(STR("ReturnValue"));
 }
 bool Saves::shared(Game& game, double now) { return slot(game, now) >= kApart; }
-bool Saves::exists(Game& game, double now) { const int n = slot(game, now); return n >= 0 && onDisk(n >= kApart ? n : n + kApart); }
 
 bool Saves::write(Game& game, double now, bool suspend) {
     UObject* g = gameInstance(game, now);

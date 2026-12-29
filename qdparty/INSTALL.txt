@@ -12,6 +12,9 @@ INSTALL
    QueensDomain\Binaries\Win64\ue4ss\Mods\QDParty, and keep your own UE4SS.)
 4. Start the game from Steam, load a save, and press F9 for the co-op menu.
 
+UPDATE
+Close the game and unzip the new version over the old one. Your settings are kept.
+
 PLAY
 - One player hosts, and invites the others from the menu. The others accept the Steam invitation.
 - F9, "Teammates see you as": choose your character with the left and right arrows.
@@ -33,5 +36,6 @@ TURN OFF OR REMOVE
 - Remove: delete dwmapi.dll and the folder ue4ss, both in QueensDomain\Binaries\Win64.
 
 SOMETHING WRONG?
-The file QueensDomain\Binaries\Win64\ue4ss\Mods\QDParty\qdparty.log says what the mod did. It can have your join key
-and names in it: do not post it in public.
+The file QueensDomain\Binaries\Win64\ue4ss\Mods\QDParty\qdparty.log says what the mod did. Save it before you
+start the game again: each start begins a new one. It can have names and a join key in it: do not post it in public.
+Never pass on qdparty.last from the same folder: it holds the key to your session.

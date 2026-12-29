@@ -1,4 +1,4 @@
-# Never commit game or QDCoop binaries, or analysis output derived from them
+# Never commit game binaries, or analysis output derived from them
 *.dll
 *.exe
 *.pak

@@ -15,7 +15,6 @@ public:
     Result back(Game& game, double now); // to the player's own save
     void watch(Game& game, double now);  // at the title screen the own save is the current one again
     bool shared(Game& game, double now); // is the co-op save in use?
-    bool exists(Game& game, double now); // is there a co-op save for the current slot?
     std::string said;                    // what happened, for the player
     int slot(Game& game, double now);
     bool setSlot(int slot);

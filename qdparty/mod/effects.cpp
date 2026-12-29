@@ -33,6 +33,7 @@ std::string textOf(UObject* o, const TCHAR* name) {
     return out;
 }
 void* settingOf(UObject* o, const TCHAR* name) {
+    if (!o) return nullptr;
     auto [it, fresh] = membersOf(o).settings.try_emplace(name, -1);
     if (fresh) if (FProperty* p = o->GetPropertyByNameInChain(name)) it->second = p->GetOffset_Internal();
     return it->second < 0 ? nullptr : reinterpret_cast<uint8_t*>(o) + it->second;
