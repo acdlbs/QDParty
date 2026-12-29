@@ -14,6 +14,7 @@ INSTALL
 
 PLAY
 - One player hosts, and invites the others from the menu. The others accept the Steam invitation.
+- The middle mouse button (gamepad: press the right stick) marks what you look at for everyone.
 - Ctrl+F7 leaves. Ctrl+F8 takes you to a teammate.
 - Co-op has saves of its own. Your normal saves are not played on. A copy of them now and then is still wise.
 

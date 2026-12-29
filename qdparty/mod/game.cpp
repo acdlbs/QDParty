@@ -110,6 +110,35 @@ std::string Game::levelName(double now) {
     const auto n = w->GetName();
     return std::string(n.begin(), n.end());
 }
+Game::Tint Game::tint(int player) {
+    static constexpr Tint all[] = {{0.95f, 0.8f, 0.2f}, {0.32f, 0.66f, 1.f}, {0.42f, 0.88f, 0.36f}, {0.86f, 0.46f, 1.f}}; // gold, blue, green, violet
+    return all[std::clamp(player, 0, 3)];
+}
+std::optional<Aim> Game::aim(double now) {
+    AActor* p = pawn(now);
+    UObject* camera = objectProperty(controller.Get(), STR("PlayerCameraManager"));
+    Call from(camera, STR("GetCameraLocation")), way(camera, STR("GetCameraRotation"));
+    if (!p || !from.run() || !way.run()) return std::nullopt;
+    Aim a; a.from = from.get<Vec3>(STR("ReturnValue"));
+    const Vec3 r = way.get<Vec3>(STR("ReturnValue")) * 0.01745329f; // pitch, yaw
+    a.way = {std::cos(r.x) * std::cos(r.y), std::cos(r.x) * std::sin(r.y), std::sin(r.x)};
+    a.reach = 20'000;
+    Call trace(UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Engine.Default__KismetSystemLibrary")), STR("LineTraceSingle"));
+    trace.set(STR("WorldContextObject"), static_cast<UObject*>(p)).set(STR("Start"), a.from).set(STR("End"), a.from + a.way * a.reach).set(STR("TraceChannel"), uint8_t{0}).set(STR("bTraceComplex"), true).set(STR("bIgnoreSelf"), true);
+    if (trace.run() && trace.get<bool>(STR("ReturnValue"))) {
+        auto* hit = static_cast<FStructProperty*>(trace.function()->FindProperty(FName(STR("OutHit"), FNAME_Find)));
+        UStruct* type = hit ? static_cast<UStruct*>(hit->GetStruct()) : nullptr;
+        FProperty* place = nullptr;
+        if (type) for (FProperty* m : TFieldRange<FProperty>(type, EFieldIterationFlags::None)) if (m->GetName() == STR("ImpactPoint")) place = m;
+        if (place && place->GetSize() == sizeof(Vec3)) { Vec3 at; std::memcpy(&at, trace.raw(STR("OutHit")) + place->GetOffset_Internal(), sizeof at); a.reach = (at - a.from).length(); }
+    }
+    return a;
+}
+void Game::sound(double now, const TCHAR* path) {
+    AActor* p = pawn(now);
+    UObject* s = p ? loadAsset(path) : nullptr;
+    if (s) Call(gameplayStatics(), STR("PlaySound2D")).set(STR("WorldContextObject"), static_cast<UObject*>(p)).set(STR("Sound"), s).set(STR("VolumeMultiplier"), 1.f).set(STR("PitchMultiplier"), 1.f).run();
+}
 bool Game::pressed(double now, const wchar_t* key) {
     if (!pawn(now)) return false;
     struct Key { FName name; void* details[2]{}; } k; // FKey
@@ -242,7 +271,8 @@ void Game::walk(double now, Vec3 way) {
 void Game::look(double now, Vec3 at) {
     AActor* p = pawn(now);
     if (!p) return;
-    const Vec3 d = at - toVec(p->K2_GetActorLocation());
+    const auto eyes = aim(now);
+    const Vec3 d = at - (eyes ? eyes->from : toVec(p->K2_GetActorLocation()));
     struct F3 { float pitch, yaw, roll; };
     Call(controller.Get(), STR("SetControlRotation")).set(STR("NewRotation"), F3{std::atan2(d.z, std::sqrt(d.x * d.x + d.y * d.y)) * 57.29578f, std::atan2(d.y, d.x) * 57.29578f, 0}).run();
 }
@@ -317,10 +347,24 @@ bool TeammateBody::spawn(AActor* beside, Vec3 pos, float yaw) {
     Call set(objectProperty(a, STR("SkeletalMeshComponent")), STR("SetSkeletalMesh"));
     set.set(STR("NewMesh"), mesh).set(STR("bReinitPose"), true);
     if (!set.run()) { log(STR("the knight's mesh could not be set")); remove(); return false; }
-    wear(0, beside, L"Josami_Head_00_SM", L"head_xSocket");
+    static const wchar_t* const helmets[] = {L"Josami_Head_00_SM", L"Josami_Head_01_SM", L"Josami_Head_02_SM", L"Josami_Head_03_SM"};
+    wear(0, beside, helmets[std::clamp(player, 0, 3)], L"head_xSocket");
     wear(1, beside, L"Josami_Axe_SM", L"Weapon_R");
+    colour(kTint);
     log(STR("a teammate's knight is in the level"));
     return true;
+}
+
+void TeammateBody::colour(float much) {
+    const auto t = Game::tint(player);
+    static constexpr float even[] = {1.4f, 2.f, 1.f, 1.6f}; // as strong to the eye
+    much *= even[std::clamp(player, 0, 3)];
+    const Vec3 c = Vec3{t.r * t.r * t.r, t.g * t.g * t.g, t.b * t.b * t.b} * much; // cubed: stronger colours, or blue looks like plain steel
+    const auto dye = [&](UObject* part) {
+        Call(part, STR("SetVectorParameterValueOnMaterials")).set(STR("ParameterName"), FName(STR("ColorChange"), FNAME_Add)).set(STR("ParameterValue"), c).run();
+    };
+    dye(objectProperty(actor.Get(), STR("SkeletalMeshComponent")));
+    for (auto& w : worn) if (UObject* a = w.Get()) dye(objectProperty(a, STR("StaticMeshComponent")));
 }
 
 void TeammateBody::play(const wchar_t* name, bool loop, float rate) {
@@ -1112,6 +1156,35 @@ std::pair<UObject*, float> Enemies::takeHit(const EnemyHit& hit, Vec3 player) {
     return {e, max > 0 ? hit.amount / max : 0.1f};
 }
 
+// The middle of what can be touched of it, and half its size.
+static std::pair<Vec3, Vec3> boundsOf(AActor* a) {
+    Call c(a, STR("GetActorBounds"));
+    c.set(STR("bOnlyCollidingComponents"), true);
+    if (!c.run()) return {toVec(a->K2_GetActorLocation()), {50, 50, 90}};
+    return {c.get<Vec3>(STR("Origin")), c.get<Vec3>(STR("BoxExtent"))};
+}
+std::optional<std::pair<uint32_t, Vec3>> Enemies::aimedAt(const Aim& aim) {
+    std::optional<std::pair<uint32_t, Vec3>> best; float least = 1;
+    for (UObject* e : all()) {
+        const Vec3 at = toVec(static_cast<AActor*>(e)->K2_GetActorLocation());
+        if (at.length() < 1 || (at - aim.from).length() > 15'000 || flag(e, STR("bDead"))) continue;
+        const auto [middle, half] = boundsOf(static_cast<AActor*>(e));
+        const auto off = qdp::aimedAt(aim, middle, std::clamp((half.x + half.y + half.z) / 3, 60.f, 600.f));
+        if (!off || *off >= least) continue;
+        if (const uint32_t id = idOf(e)) { best = {id, at}; least = *off; }
+    }
+    return best;
+}
+std::optional<Vec3> Enemies::above(uint32_t id) {
+    UObject* e = nullptr;
+    if (const auto s = spawners.find(id); s != spawners.end()) e = managedEnemy(s->second);
+    if (const auto t = tracks.find(id); !e && t != tracks.end()) e = t->second.enemy.Get();
+    if (const auto s = summoned.find(id); !e && s != summoned.end()) e = s->second.Get();
+    if (!e || flag(e, STR("bDead")) || toVec(static_cast<AActor*>(e)->K2_GetActorLocation()).length() < 1) return std::nullopt;
+    const auto [middle, half] = boundsOf(static_cast<AActor*>(e));
+    return middle + Vec3{0, 0, std::min(half.z, 1500.f) + 30};
+}
+
 uint32_t Enemies::hurtNearest(Vec3 to, float amount) {
     uint32_t best = 0; AActor* enemy = nullptr; float d = 1e9f;
     for (auto& [id, s] : spawners) if (AActor* e = managedEnemy(s)) {
@@ -1238,7 +1311,7 @@ World::Kind World::kindOf(UObject* o) {
 }
 
 void World::start() {
-    stop();
+    made.clear(); // not what was heard: the host's list of what was found before can come together with its welcome
     active = this;
     if (hooked) return;
     hooked = true;
@@ -1264,10 +1337,10 @@ void World::remember(const WorldChange& c) {
     if (all.size() < 4000) all.push_back(c);
 }
 
-std::vector<WorldChange> World::changes(uint32_t level) {
+std::vector<WorldChange> World::changes(uint32_t level, int self) {
     std::vector<WorldChange> out;
     for (auto& m : made) if (UObject* o = m.who.Get(); o && m.value != 0) { // zeros are written while loading; nothing opened is ever sent as shut
-        WorldChange c; c.level = level; c.index = m.index; c.value = m.value; c.id = 2166136261u;
+        WorldChange c; c.by = static_cast<uint8_t>(self); c.level = level; c.index = m.index; c.value = m.value; c.id = 2166136261u;
         for (auto ch : o->GetFullName()) c.id = (c.id ^ static_cast<uint32_t>(ch)) * 16777619u;
         remember(c); out.push_back(c); ++sent; last = c.id;
     }
@@ -1316,6 +1389,12 @@ void World::apply(uint32_t level) {
             if (!had.run()) { ++unread; return true; }
             if (had.get<bool>(STR("ValueAsBool")) || (kind == Kind::Item && flag(o, STR("Acquired")))) { ++owned; return true; } // this player has it
             applying = true;
+            if (onShared) { // what it is has to be asked before it is given
+                Call what(o, STR("GetPickupConfigData"));
+                UObject* data = kind == Kind::Item && what.run() ? what.get<UObject*>(STR("ItemData")) : nullptr;
+                const auto name = withoutBlanks(textOf(data, STR("Name")));
+                onShared(c, kind == Kind::Chest ? std::string{} : name.empty() ? std::string("an item") : name);
+            }
             if (kind == Kind::Chest) { if (flag(o, STR("ConsumeKey"))) spend(o, objectProperty(o, STR("RequiredKey"))); Call(o, STR("Open")).run(); }
             else {
                 Call(o, STR("Save Data Index to World Save")).set(STR("Index"), int32{0}).set(STR("Data"), c.value).run();
@@ -1335,6 +1414,33 @@ void World::apply(uint32_t level) {
         ++applied; last = c.id;
         return true;
     });
+}
+
+std::optional<Vec3> World::nearest(Vec3 to) {
+    std::optional<Vec3> best;
+    for (auto& [id, w] : objects) if (UObject* o = w.Get(); o && (kindOf(o) == Kind::Item || kindOf(o) == Kind::Chest) && !flag(o, STR("Acquired"))) {
+        const Vec3 at = toVec(static_cast<AActor*>(o)->K2_GetActorLocation());
+        if (at.length() > 1 && (!best || (at - to).length() < (*best - to).length())) best = at;
+    }
+    return best;
+}
+std::optional<World::Thing> World::aimedAt(const Aim& aim) {
+    std::optional<Thing> best; float least = 1;
+    for (auto& [id, w] : objects) {
+        UObject* o = w.Get();
+        if (!o) continue;
+        const Vec3 at = toVec(static_cast<AActor*>(o)->K2_GetActorLocation());
+        if (at.length() < 1 || (at - aim.from).length() > 8'000) continue;
+        const Kind kind = kindOf(o);
+        if (kind != Kind::Item && kind != Kind::Chest) continue;
+        const auto off = qdp::aimedAt(aim, at + Vec3{0, 0, 30}, kind == Kind::Chest ? 90.f : 60.f);
+        if (!off || *off >= least) continue;
+        Call had(o, STR("GetSavableActorDataAtIndex"));
+        had.set(STR("Index"), int32{0});
+        if (flag(o, STR("Acquired")) || (had.run() && had.get<bool>(STR("ValueAsBool")))) continue;
+        best = {id, at, kind == Kind::Chest}; least = *off;
+    }
+    return best;
 }
 
 std::string World::test(Vec3 near_) {

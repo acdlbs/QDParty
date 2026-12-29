@@ -3,7 +3,7 @@
 Our own co-op mod for Queen's Domain: a UE4SS 4.0.0 C++ mod, written from scratch. It needs no other co-op mod and
 contains no code or files of one.
 
-## Status: 0.12.0, playable by design, not yet played by people on different PCs
+## Status: 0.13.0, playable by design, not yet played by people on different PCs
 
 | | |
 |---|---|
@@ -22,10 +22,13 @@ contains no code or files of one.
 | No hitches from the mod | about 3 ms a frame with two copies of the game sharing one PC, a third of what the same test took before 0.12.0 sped it up |
 | Teammates move smoothly | over a simulated bad connection (about 155 ms ping, jitter, 3 % loss): typically 0.2 cm from where they really were, 99 % within 1.5 cm |
 | Going down and being raised | at no health you go down for 30 s (10 s less each time, at least 10); a teammate within 2.5 m raises you in 3 s to 40 % health. If nobody does, or nobody stands, it is the game's own Game Over. Seen with player 2 down and the host raising them; the other way round is not tested |
-| Doors, gates, levers, lifts, barricades and secret walls | opened for one, opened for all; players who join later are sent what was opened in the session (not tested). Seen for one secret wall, set off by a test; the other kinds use the same path but were not each tried. Your own save records it too. Quests, shops and boss records are never shared |
+| Doors, gates, levers, lifts, barricades and secret walls | opened for one, opened for all; players who join later are sent what was opened and found in the session (tested with items and a chest; before 0.13.0 it got lost). Seen for one secret wall, set off by a test; the other kinds use the same path but were not each tried. Your own save records it too. Quests, shops and boss records are never shared |
 | Dying and coming back | after Game Over, Continue kept player 2 in the session; Ctrl+F8 took them back to the host, where all 102 enemies nearby matched again. Ctrl+F8 does not work within 10 s of being hurt |
 | Saves are copied to `QDPartyBackups` when a session starts | tested with a dummy save |
-| Teammates' names, health and prompts on screen; a knight with helmet and axe that walks and swings | seen in screenshots |
+| Teammates' names, health and prompts on screen; a knight with axe that walks and swings | seen in screenshots |
+| Pointing things out | the middle mouse button, or pressing the right stick, marks the enemy, item, chest or place you look at for everyone, with a sound, for 12 s. A mark on an enemy moves with it. `PingKey` and `PingPad` in the settings change the buttons. Seen in all games with four players; pressed with a real mouse message, the gamepad button is not tried |
+| Telling teammates apart | every player has a colour (gold, blue, green, violet) for the name, marks, messages and the knight's armour, and a helmet of their own |
+| Messages | who found an item or opened a chest that you were given a share of. Many at once are shortened |
 | Enemy shots | 8 arrows from a Mossy Archer flew at player 2, and player 2's copies were within 1 cm of the host's path at the same moment. Whether a shot hits is decided in the game of the player it hits. Arrows hurt player 2. Ground waves are passed on the same way |
 | Beams and lasers | the host's beams are shown to everyone where they are aimed: the Looker's, the Wheeler's, the large rusted robot's and Sipeha's sweeping one appeared in both games. Starts within a few cm of each other; the far end of a fast sweep can be over a metre apart for a moment. Their sounds are not passed on |
 | Armour, parry shield and rings | a blow from the host's enemies is worked out by the game of the player it hits, with what that player wears. Tested: a weakened player lost exactly 1.5 times as much; a held shield, a half parry and a full parry took off 20 %, 60 % and everything; a full parry staggered the enemy in the host's game |

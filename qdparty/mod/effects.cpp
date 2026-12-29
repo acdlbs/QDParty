@@ -19,6 +19,19 @@ Members& membersOf(UObject* o) {
     return m;
 }
 } // namespace
+std::string textOf(UObject* o, const TCHAR* name) {
+    FProperty* p = o ? o->GetPropertyByNameInChain(name) : nullptr;
+    if (!p || p->GetClass().GetName() != STR("TextProperty") || p->GetSize() != 24) return {};
+    struct Text { uint64_t a[3]; }; struct String { const wchar_t* data; int32 num, max; };
+    Call c(UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Engine.Default__KismetTextLibrary")), STR("Conv_TextToString"));
+    c.set(STR("InText"), *p->ContainerPtrToValuePtr<Text>(o)); // only lent: the game keeps it
+    if (!c.run()) return {};
+    const auto s = c.get<String>(STR("ReturnValue"));
+    if (!s.data || s.num < 2 || s.num > 200) return {};
+    std::string out(static_cast<size_t>(WideCharToMultiByte(CP_UTF8, 0, s.data, s.num - 1, nullptr, 0, nullptr, nullptr)), ' ');
+    WideCharToMultiByte(CP_UTF8, 0, s.data, s.num - 1, out.data(), static_cast<int>(out.size()), nullptr, nullptr);
+    return out;
+}
 void* settingOf(UObject* o, const TCHAR* name) {
     auto [it, fresh] = membersOf(o).settings.try_emplace(name, -1);
     if (fresh) if (FProperty* p = o->GetPropertyByNameInChain(name)) it->second = p->GetOffset_Internal();

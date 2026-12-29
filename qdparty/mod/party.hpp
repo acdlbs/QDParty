@@ -1,6 +1,7 @@
 // What players of a party share on top of the game: going down instead of dying, and seeing how the others are doing.
 #pragma once
 #include "../core/laststand.hpp"
+#include "../core/marks.hpp"
 #include "game.hpp"
 
 namespace qdp {
@@ -26,17 +27,20 @@ private:
 // Names, health and prompts, drawn with the game's own HUD.
 class Hud {
 public:
-    struct Mate { std::string name; Vec3 pos; float health = 0, maxHealth = 100, distance = 0; bool down = false, here = false; };
+    struct Mate { std::string name; int player = 0; Vec3 pos; float health = 0, maxHealth = 100, distance = 0; bool down = false, here = false; };
     struct Line { std::string text, value; bool title = false; }; // value: what can be changed with left and right
     std::vector<Line> menu; // open while there are lines
     int chosen = 0;
     std::string hint;
     std::vector<Mate> mates;
+    struct Mark { std::string text; Vec3 pos; int player = 0; };
+    std::vector<Mark> marks; // what players point out
+    Feed feed;
     std::string message, small; // middle of the screen
     float progress = -1;        // bar under the message, 0 to 1; none below 0
     ~Hud() { if (active == this) active = nullptr; }
     void start();
-    void clear() { mates.clear(); message.clear(); small.clear(); progress = -1; }
+    void clear() { mates.clear(); marks.clear(); feed.clear(); message.clear(); small.clear(); progress = -1; }
     int drawn = 0;
 private:
     static inline Hud* active = nullptr;

@@ -11,7 +11,8 @@ namespace qdp {
 constexpr float kWorldLimit = 4'000'000.f; // 40 km: anything further is a bad packet
 inline bool sane(Vec3 v) { return std::abs(v.x) < kWorldLimit && std::abs(v.y) < kWorldLimit && std::abs(v.z) < kWorldLimit; }
 
-enum class Msg : uint8_t { PlayerState = 1, ShotSpawn, ShotStates, ShotEnd, Enemies, Hurt, EnemyHit, EnemyAnim, WorldChange, HazardSpawn, HazardStates, HazardEnd, Summon, Rest, Wake, Stage, Scene, BeamBegin, BeamStates, BeamEnd };
+enum class Msg : uint8_t { PlayerState = 1, ShotSpawn, ShotStates, ShotEnd, Enemies, Hurt, EnemyHit, EnemyAnim, WorldChange, HazardSpawn, HazardStates, HazardEnd, Summon, Rest, Wake, Stage, Scene, BeamBegin, BeamStates, BeamEnd, Ping };
+constexpr uint8_t kNobody = 255; // no player in particular
 
 // What a hit does besides its damage. Every one is something the game does to its own player.
 struct Effect {
@@ -209,11 +210,26 @@ struct EnemyAnim {
 struct WorldChange {
     uint32_t level = 0, id = 0; // id: hash of the object's name in the level
     int32_t index = 0, value = 0;
-    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::WorldChange)); w.num(level); w.num(id); w.num(index); w.num(value); return w.out; }
+    uint8_t by = kNobody; // the player who did it
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::WorldChange)); w.num(level); w.num(id); w.num(index); w.num(value); w.num(by); return w.out; }
     static std::optional<WorldChange> decode(Reader& r) {
-        WorldChange c; c.level = r.num<uint32_t>(); c.id = r.num<uint32_t>(); c.index = r.num<int32_t>(); c.value = r.num<int32_t>();
-        if (!r.done() || c.index < 0 || c.index > 63) return std::nullopt;
+        WorldChange c; c.level = r.num<uint32_t>(); c.id = r.num<uint32_t>(); c.index = r.num<int32_t>(); c.value = r.num<int32_t>(); c.by = r.num<uint8_t>();
+        if (!r.done() || (c.by > 3 && c.by != kNobody) || c.index < 0 || c.index > 63) return std::nullopt;
         return c;
+    }
+};
+
+// A player points something out to the others.
+struct Ping {
+    enum Kind : uint8_t { Spot, Enemy, Item, Chest, Last = Chest };
+    Kind kind = Spot;
+    uint32_t level = 0, id = 0; // id: of the enemy, item or chest
+    Vec3 pos;
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::Ping)); w.num(static_cast<uint8_t>(kind)); w.num(level); w.num(id); w.vec(pos); return w.out; }
+    static std::optional<Ping> decode(Reader& r) {
+        Ping p; const auto k = r.num<uint8_t>(); p.level = r.num<uint32_t>(); p.id = r.num<uint32_t>(); p.pos = r.vec();
+        if (!r.done() || k > Last || !sane(p.pos)) return std::nullopt;
+        p.kind = static_cast<Kind>(k); return p;
     }
 };
 

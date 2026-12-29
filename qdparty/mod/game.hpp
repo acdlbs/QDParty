@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <DynamicOutput/DynamicOutput.hpp>
 #include "../core/messages.hpp"
+#include "../core/marks.hpp"
 #include "../core/motion.hpp"
 #include "../core/session.hpp"
 #include "../core/threat.hpp"
@@ -21,6 +22,10 @@ uint32_t hashOf(RC::Unreal::UObject* o); // the same in every game for what the 
 
 class Game {
 public:
+    std::optional<Aim> aim(double now);           // where the player looks, and how far until something solid
+    void sound(double now, const TCHAR* path);    // for this player only
+    struct Tint { float r, g, b; };
+    static Tint tint(int player);                 // each player's own colour, the same in every game
     RC::Unreal::AActor* pawn(double now);
     std::optional<LocalPlayer> localPlayer(double now); // nothing while there is no pawn (loading)
     enum class Took { Nothing, Blocked, Hurt };
@@ -65,12 +70,15 @@ public:
     void show(Game& game, double now, Vec3 pos, float yaw, const Pose& pose);
     void remove();
     bool shown() const { return actor.Get() != nullptr; }
+    int player = 0; // for the colour and the helmet
+    void colour(float much);
 private:
     RC::Unreal::FWeakObjectPtr actor;
     std::array<RC::Unreal::FWeakObjectPtr, 2> worn; // helmet, axe
     double nextTry = 0, clipUntil = 0;
     const wchar_t* clip = nullptr;
     uint32_t attacksShown = 0;
+    static constexpr float kTint = 1;
     void play(const wchar_t* name, bool loop, float rate);
     void wear(size_t slot, RC::Unreal::AActor* beside, const wchar_t* mesh, const wchar_t* bone);
     bool spawn(RC::Unreal::AActor* beside, Vec3 pos, float yaw);
@@ -128,6 +136,8 @@ public:
     RC::Unreal::UObject* synced(uint32_t id);                  // joined: the enemy that follows the host's
     std::string describe(uint32_t id);  // for tests
     void record(std::ostream& out, double at);  // for tests: where every synced enemy really is
+    std::optional<std::pair<uint32_t, Vec3>> aimedAt(const Aim& aim); // the living enemy looked at, and its place
+    std::optional<Vec3> above(uint32_t id);                           // just over the head of this one, if it lives and is here
     RC::Unreal::UObject* nearestTo(Vec3 at);  // for tests
     std::optional<Vec3> nearest(Vec3 to); // for tests
     std::optional<Vec3> home(Vec3 near_, const std::string& kind); // for tests: where such an enemy lives
@@ -217,10 +227,15 @@ public:
     void start();
     void stop();
     void found(RC::Unreal::UObject* o, uint32_t id);             // from Enemies::scan
-    std::vector<WorldChange> changes(uint32_t level);            // made in this game since the last call
+    std::vector<WorldChange> changes(uint32_t level, int self);  // made in this game since the last call
     void receive(const WorldChange& c);
     void apply(uint32_t level);                                  // every frame
+    std::function<void(const WorldChange& c, const std::string& item)> onShared; // this player got what another found; item is empty for a chest
+    struct Thing { uint32_t id; Vec3 pos; bool chest; };
+    std::optional<Thing> aimedAt(const Aim& aim);                // the item or chest looked at, if it still holds something
+    void left(int player) { for (auto& c : all) if (c.by == player) c.by = kNobody; } // their number may go to somebody else
     const std::vector<WorldChange>& history() const { return all; } // for players who join later
+    std::optional<Vec3> nearest(Vec3 to);                        // for tests: an item or chest
     std::string test(Vec3 near_);                                // for tests: changes the nearest object; its name
     std::string look(uint32_t id);                               // for tests
     std::string census();                                        // for tests

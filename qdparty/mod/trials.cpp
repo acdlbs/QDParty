@@ -1,5 +1,6 @@
 // For tests only, asked for with TestTrials in the settings: does what a player would have to walk to and do by hand.
 #include "reflect.hpp"
+#include <format>
 #include <Unreal/Property/FStructProperty.hpp>
 #include <Unreal/Property/FArrayProperty.hpp>
 
@@ -177,6 +178,41 @@ std::string tryOut(const std::string& all, AActor* me, Vec3 at) {
         auto* v = o ? valueOf<float>(o, STR("SpecialSwordTriggerHP")) : nullptr;
         if (v) *v = -1;
         return v ? "the sword has done its part" : "no Queen";
+    }
+    if (what == "facts") { // keys in use, the teammate's knight, items
+        struct Arr { uint8_t* data; int32 num, max; };
+        std::string s = "facts:";
+        UObject* in = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Engine.Default__InputSettings"));
+        for (const auto* list : {STR("ActionMappings"), STR("AxisMappings")}) {
+            auto* p = static_cast<FArrayProperty*>(in->GetPropertyByNameInChain(list));
+            const auto& v = *p->ContainerPtrToValuePtr<Arr>(in); auto* t = static_cast<FStructProperty*>(p->GetInner());
+            UStruct* st = t->GetStruct(); int32 key = -1, name = -1;
+            for (FProperty* m : TFieldRange<FProperty>(st, EFieldIterationFlags::None)) { if (m->GetName() == STR("Key")) key = m->GetOffset_Internal(); if (m->GetName() == STR("ActionName") || m->GetName() == STR("AxisName")) name = m->GetOffset_Internal(); }
+            for (int32 i = 0; i < v.num; ++i) { auto* e = v.data + i * t->GetSize(); s += "\n    key " + plain(reinterpret_cast<FName*>(e + key)->ToString()) + " = " + plain(reinterpret_cast<FName*>(e + name)->ToString()); }
+        }
+        const auto params = [&](UObject* m) {
+            for (int depth = 0; m && depth < 6; ++depth, m = objectProperty(m, STR("Parent"))) {
+                s += "\n      " + std::string(depth, ' ') + pathOf(m);
+                auto* p = m->GetPropertyByNameInChain(STR("VectorParameterValues"));
+                if (!p) continue;
+                const auto& v = *p->ContainerPtrToValuePtr<Arr>(m); const int32 size = static_cast<FArrayProperty*>(p)->GetInner()->GetSize();
+                for (int32 i = 0; i < v.num; ++i) { auto* e = v.data + i * size; const auto* c = reinterpret_cast<const float*>(e + 16); s += std::format(" [{} {:.2f} {:.2f} {:.2f}]", plain(reinterpret_cast<FName*>(e)->ToString()), c[0], c[1], c[2]); }
+            }
+        };
+        UObject* mesh = loadAsset(STR("/Game/Enemies/JosamiKnight_00/Josami24/JosamiKnight.JosamiKnight"));
+        if (auto* p = mesh ? mesh->GetPropertyByNameInChain(STR("Materials")) : nullptr) {
+            const auto& v = *p->ContainerPtrToValuePtr<Arr>(mesh); const int32 size = static_cast<FArrayProperty*>(p)->GetInner()->GetSize();
+            for (int32 i = 0; i < v.num; ++i) { s += "\n    slot " + std::to_string(i); params(*reinterpret_cast<UObject**>(v.data + i * size)); }
+        }
+        std::vector<UObject*> all;
+        for (const auto* c : {STR("MaterialInstanceConstant"), STR("Material")}) { UObjectGlobals::FindAllOf(c, all); for (auto* m : all) if (m && pathOf(m).find("osami") != std::string::npos) { s += "\n    loaded:"; params(m); } all.clear(); }
+        if (UObject* pick = closest(STR("ItemPickup_Base_C"), at, [](UObject*) { return true; })) {
+            Call c(pick, STR("GetPickupConfigData"));
+            UObject* data = c.run() ? c.get<UObject*>(STR("ItemData")) : nullptr;
+            s += "\n    item " + (data ? pathOf(data) : std::string("none"));
+            if (data) for (UStruct* u = data->GetClassPrivate(); u; u = u->GetSuperStruct()) { for (FProperty* p : TFieldRange<FProperty>(u, EFieldIterationFlags::None)) s += "\n      " + plain(p->GetName()) + " " + plain(p->GetClass().GetName()); for (UFunction* f : TFieldRange<UFunction>(u, EFieldIterationFlags::None)) s += "\n      fn " + plain(f->GetName()); }
+        }
+        return s;
     }
     if (what == "state") { // of this player and the nearest Queen or Whale King
         const auto* h = valueOf<float>(me, STR("Health"));

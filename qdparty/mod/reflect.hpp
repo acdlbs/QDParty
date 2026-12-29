@@ -45,6 +45,7 @@ public:
         if (!p || static_cast<size_t>(p->GetSize()) != size) { bad = true; return nullptr; }
         return params.data() + p->GetOffset_Internal();
     }
+    uint8_t* raw(const TCHAR* name) { FProperty* p = fn ? fn->FindProperty(FName(name, FNAME_Find)) : nullptr; return p ? params.data() + p->GetOffset_Internal() : nullptr; }
     UFunction* function() const { return fn; }
 private:
     UObject* self;
@@ -63,6 +64,7 @@ UObject* enemyBehind(UObject* o, bool& shot); // the enemy that a part, controll
 bool flag(UObject* o, const TCHAR* name);
 std::string pathOf(UObject* o);               // "/Game/.../Name.Name"
 bool setObject(UObject* o, const TCHAR* name, UObject* value);
+std::string textOf(UObject* o, const TCHAR* name); // of a setting that is a text for the player
 uint32_t nameHash(const StringType& s);
 std::vector<Effect> effectsIn(const uint8_t* damage, UStruct* type);  // of one of the game's damage structs
 std::vector<Effect> effectsOf(UObject* o, const TCHAR* setting);      // of the damage struct in this property

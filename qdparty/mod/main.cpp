@@ -41,6 +41,7 @@ struct Settings {
     int testSlot = -1;
     std::string save = "continue", testMenu;
     bool steam = true, shareItems = true;
+    std::string pingKey = "MiddleMouseButton", pingPad = "Gamepad_RightThumbstick"; // the engine's names for them
     float bossHealth = 0.6f; // how much more a boss takes to beat for every further player
     float testStep = 0, testLag = 0, testJitter = 0, testLoss = 0;
     int testHits = 0;
@@ -74,6 +75,8 @@ struct Settings {
             if (k == "TestHazard") s.testHazard = v; // class to make beside the teammate
             if (k == "Save") s.save = v;             // continue, fresh or same
             if (k == "Steam") s.steam = v != "0";
+            if (k == "PingKey") s.pingKey = v;
+            if (k == "PingPad") s.pingPad = v;
             if (k == "ShareItems") s.shareItems = v != "0";
             if (k == "TestSlot") s.testSlot = std::atoi(v.c_str());
             if (k == "TestMenu") s.testMenu = v;     // keys to press, one every second
@@ -170,6 +173,9 @@ class QDParty final : public CppUserModBase {
     double nextAnims = 0, bossToldAt = -1e9, testRestAt = 0, testLeaveAt = 0, nextHazard = 0;
     qdp::Mortality mortality;
     qdp::Hud hud;
+    qdp::Marks marks;
+    std::wstring pingKey, pingPad;
+    bool pingAsked = false; // for tests
     bool wasDown = false, introSkipped = false;
     double diedAt = 0;
     float lastAttack = -1;
@@ -208,7 +214,7 @@ class QDParty final : public CppUserModBase {
 public:
     QDParty() {
         ModName = STR("QDParty");
-        ModVersion = STR("0.12.0");
+        ModVersion = STR("0.13.0");
         ModDescription = STR("Co-op for Queen's Domain");
         const Input::Handler::ModifierKeyArray ctrl{Input::ModifierKey::CONTROL};
         register_keydown_event(Input::Key::F5, ctrl, [this] { command = Host; });
@@ -223,7 +229,12 @@ public:
             beams.again();
             if (shown == qdp::Session::State::Hosting) for (const auto& c : world.history()) session.send(c.encode(), true, p);
         };
-        session.onLeave = [this](int p) { log("player " + std::to_string(p + 1) + " left"); forget(p); };
+        session.onLeave = [this](int p) { log("player " + std::to_string(p + 1) + " left"); forget(p); marks.left(p); world.left(p); };
+        world.onShared = [this](const qdp::WorldChange& c, const std::string& item) {
+            const bool known = c.by != qdp::kNobody && c.by != session.self();
+            const auto who = known ? nameOf(c.by) : std::string("Your team");
+            say(item.empty() ? who + " opened a chest" : who + " found: " + item, known ? c.by : -1);
+        };
         shots.onEnemy = [this](RC::Unreal::UObject* e) { enemies.began(e); };
         rules.followsHost = [this](RC::Unreal::UObject* e) { return enemies.idOf(e) != 0; };
         rules.onWake = [this](RC::Unreal::UObject* spawner, qdp::Wake::Kind kind) {
@@ -279,6 +290,43 @@ private:
         std::string s;
         for (const auto& e : v) s += (s.empty() ? "" : ", ") + std::string(names[e.kind]) + (e.amount > 0 ? " " + std::to_string(int(e.amount)) : "");
         return s;
+    }
+
+    std::string nameOf(int player) const {
+        const auto n = session.players().find(player);
+        return n != session.players().end() && !n->second.empty() && n->second != "Player" ? n->second : "Player " + std::to_string(player + 1);
+    }
+    void say(const std::string& s, int player) { hud.feed.add(s, player); if (Settings::testing()) log("test: message: " + s); }
+
+    // Points out what the player is looking at.
+    void ping(const qdp::LocalPlayer& me, double now) {
+        const auto a = game.aim(now);
+        if (!a) return;
+        qdp::Ping p; p.level = me.level;
+        if (const auto e = enemies.aimedAt(*a)) { p.kind = qdp::Ping::Enemy; p.id = e->first; p.pos = e->second; }
+        else if (const auto t = world.aimedAt(*a)) { p.kind = t->chest ? qdp::Ping::Chest : qdp::Ping::Item; p.id = t->id; p.pos = t->pos; }
+        else if (a->reach < 20'000) p.pos = a->from + a->way * a->reach;
+        else return; // the sky
+        if (!marks.put(session.self(), p, now)) return;
+        session.send(p.encode(), true);
+        game.sound(now, kPingSound);
+        if (Settings::testing()) log("test: pinged " + std::to_string(p.kind) + " " + std::to_string(p.id) + std::format(" at {:.0f} {:.0f} {:.0f} from {:.0f} m", p.pos.x, p.pos.y, p.pos.z, (p.pos - me.pos).length() / 100));
+    }
+    static constexpr auto kPingSound = STR("/Game/Audio/AudioSource/Special_MenuSelect.Special_MenuSelect");
+    void showMarks(const std::optional<qdp::LocalPlayer>& me, double now) {
+        hud.feed.update(now);
+        marks.tidy(now);
+        hud.marks.clear();
+        if (!me) return;
+        if (page == Page::Closed && (pingAsked || (!pingKey.empty() && game.pressed(now, pingKey.c_str())) || (!pingPad.empty() && game.pressed(now, pingPad.c_str())))) ping(*me, now);
+        pingAsked = false;
+        std::erase_if(marks.all, [&](qdp::Marks::Mark& m) { // an enemy's goes with it, and ends when it dies
+            if (m.what.level != me->level) return false;
+            qdp::Vec3 at = m.what.pos + qdp::Vec3{0, 0, m.what.kind == qdp::Ping::Spot ? 20.f : 70.f};
+            if (m.what.kind == qdp::Ping::Enemy) { if (const auto e = enemies.above(m.what.id)) { at = *e; m.what.pos = at - qdp::Vec3{0, 0, 130}; m.seen = true; } else if (m.seen) return true; else at.z += 60; }
+            hud.marks.push_back({(m.player == session.self() ? std::string{} : nameOf(m.player) + "  ") + std::to_string(int((at - me->pos).length() / 100)) + " m", at, m.player});
+            return false;
+        });
     }
 
     void forget(int p) { auto& t = team[static_cast<size_t>(p)]; t.body.remove(); t.motion.clear(); t.clock.reset(); t.heard = -1e9; t.sent = 0; enemies.counted[static_cast<size_t>(p)] = 0; }
@@ -343,13 +391,15 @@ private:
                 world.stop();
                 mortality.stop(game, now);
                 hud.clear();
-            } else if (shown == S::Hosting || shown == S::Joined) { shots.start(shown == S::Hosting); hazards.start(shown == S::Hosting); rules.start(shown == S::Hosting); bossHealth = Settings::load().bossHealth; world.shareItems = Settings::load().shareItems; mortality.start(); world.start(); }
+                marks.all.clear();
+            } else if (shown == S::Hosting || shown == S::Joined) { shots.start(shown == S::Hosting); hazards.start(shown == S::Hosting); rules.start(shown == S::Hosting); bossHealth = Settings::load().bossHealth; { const auto s = Settings::load(); world.shareItems = s.shareItems; pingKey = wide(s.pingKey); pingPad = wide(s.pingPad); } mortality.start(); world.start(); }
             if (const double d = Settings::testing() ? Settings::load().testDownTime : 0; d > 0) mortality.rule.firstTime = mortality.rule.leastTime = d;
         }
         if (shown != S::Hosting && shown != S::Joined) { hud.small = now < noticeUntil ? notice : std::string{}; return; }
         const auto me = game.localPlayer(now);
         if (me) enemies.scan(me->level);
         party(me, now);
+        showMarks(me, now);
         const int players = 1 + static_cast<int>(std::count_if(team.begin(), team.end(), [&](const Teammate& t) { return me && t.level == me->level && now - t.heard < 5; }));
         rules.together = players > 1;
         rules.update(game, now);
@@ -367,7 +417,7 @@ private:
             bossToldAt = now;
         }
         if (me) {
-            for (const auto& c : world.changes(me->level)) { session.send(c.encode(), true); if (Settings::testing()) log("test: world change sent: " + world.look(c.id)); }
+            for (const auto& c : world.changes(me->level, session.self())) { session.send(c.encode(), true); marks.taken(c.id); if (Settings::testing()) log("test: world change sent: " + world.look(c.id)); }
             const int before = world.applied;
             world.apply(me->level);
             goOn(now);
@@ -475,7 +525,7 @@ private:
             if (t0.testWake && !testWoken && now - describedAt > 4) { testWoken = true; log("test: walked into the reach of " + enemies.wakeNearest(me->pos)); }
             { // TestTrials=8 summon,14 lose: seconds after the start, and what
                 static std::vector<std::pair<double, std::string>> trials = [] { std::vector<std::pair<double, std::string>> v; std::stringstream in(t0.testTrials); for (std::string p; std::getline(in, p, ',');) v.push_back({std::atof(p.c_str()), p.substr(p.find(' ') + 1)}); return v; }();
-                if (!trials.empty() && now - describedAt > trials.front().first) { const auto what = trials.front().second; trials.erase(trials.begin()); if (what == "regroup") { lastHurt = -1e9; regroup(now); } else if (what == "title") { log("test: to the title screen, slot " + std::to_string(saves.slot(game, now))); game.openLevel(now, "title_screen"); } else if (what == "beams") log("test: beams: " + beams.status()); else log("test: " + enemies.trial(what, game.pawn(now), me->pos)); }
+                if (!trials.empty() && now - describedAt > trials.front().first) { const auto what = trials.front().second; trials.erase(trials.begin()); if (what == "ping") pingAsked = true; else if (what == "visit item") { if (const auto to = world.nearest(me->pos)) game.moveTo(now, *to + qdp::Vec3{120, 60, 90}); } else if (what.starts_with("look player ") || what.starts_with("side player ")) { auto& t = team[static_cast<size_t>(what.back() - '1') % team.size()]; if (qdp::Interpolator::Sample s; t.motion.sample(t.clock.show(now), s)) { game.moveTo(now, s.pos + (what[0] == 's' ? qdp::Vec3{-150, 330, 20} : qdp::Vec3{-150, -330, 20})); game.look(now, s.pos); } } else if (what.starts_with("look ")) { const auto to = what == "look enemy" ? enemies.nearest(me->pos) : what == "look item" ? world.nearest(me->pos) : std::nullopt; if (to) game.look(now, *to); log("test: " + what + (to ? "" : ": nothing")); } else if (what.starts_with("tint ")) { for (auto& t : team) t.body.colour(std::stof(what.substr(5))); log("test: " + what); } else if (what == "regroup") { lastHurt = -1e9; regroup(now); } else if (what == "title") { log("test: to the title screen, slot " + std::to_string(saves.slot(game, now))); game.openLevel(now, "title_screen"); } else if (what == "beams") log("test: beams: " + beams.status()); else log("test: " + enemies.trial(what, game.pawn(now), me->pos)); }
             }
             if (t0.testStall > 0) {
                 if (stallAt == 0) stallAt = now + t0.testStall;
@@ -546,6 +596,7 @@ private:
         }
         for (auto& t : team) {
             qdp::Interpolator::Sample s;
+            t.body.player = static_cast<int>(&t - team.data());
             if (me && t.level == me->level && now - t.heard < 5 && t.motion.sample(t.clock.show(now), s)) t.body.show(game, now, s.pos, s.yaw, {s.vel, t.down, t.falling, t.attacks});
             else t.body.remove();
         }
@@ -561,9 +612,8 @@ private:
         for (size_t i = 0; i < team.size(); ++i) {
             auto& t = team[i];
             if (now - t.heard > 5) continue;
-            const auto n = session.players().find(static_cast<int>(i));
             qdp::Hud::Mate m;
-            m.name = n != session.players().end() && !n->second.empty() && n->second != "Player" ? n->second : "Player " + std::to_string(i + 1);
+            m.name = nameOf(static_cast<int>(i)); m.player = static_cast<int>(i);
             m.health = t.health; m.maxHealth = t.maxHealth; m.down = t.down;
             qdp::Interpolator::Sample s;
             m.here = me && t.level == me->level && t.motion.sample(t.clock.show(now), s);
@@ -946,7 +996,27 @@ private:
             if (const auto h = qdp::Hurt::decode(r); h && blows.size() < 100) blows.push_back({*h, seconds()});
             return;
         }
-        if (type == qdp::Msg::WorldChange) { if (const auto c = qdp::WorldChange::decode(r)) world.receive(*c); return; }
+        if (type == qdp::Msg::WorldChange) {
+            auto c = qdp::WorldChange::decode(r);
+            if (!c) return;
+            if (from != 0) c->by = static_cast<uint8_t>(from); // only the host passes on what others did before
+            marks.taken(c->id);
+            world.receive(*c);
+            if (Settings::testing()) log("test: world change heard: " + world.look(c->id) + (shown == qdp::Session::State::Joined || shown == qdp::Session::State::Hosting ? "" : ", before the start"));
+            return;
+        }
+        if (type == qdp::Msg::Ping) {
+            const auto p = qdp::Ping::decode(r);
+            const double now = seconds();
+            const auto me = game.localPlayer(now);
+            if (!p || !me || me->level != p->level) return;
+            const bool same = p->id && std::any_of(marks.all.begin(), marks.all.end(), [&](const qdp::Marks::Mark& m) { return m.player == from && m.what.id == p->id; });
+            if (!marks.put(from, *p, now)) return;
+            static const char* const what[] = {"a place", "an enemy", "an item", "a chest"};
+            if (!same) say(nameOf(from) + " marked " + what[p->kind], from);
+            game.sound(now, kPingSound);
+            return;
+        }
         if (type == qdp::Msg::EnemyHit && shown == qdp::Session::State::Hosting) {
             const double now = seconds();
             qdp::Interpolator::Sample at;

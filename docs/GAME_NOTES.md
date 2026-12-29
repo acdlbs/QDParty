@@ -49,3 +49,6 @@ From the game's own class data and test runs with two copies of the game (see [`
 - When the Queen falls, `CurrentStateIndex` and `SpecialSwordTriggerHP` (below 0 when the special sword has done enough)
   decide what follows: ending 1, her second form, ending 2, or Sipeha. The counter starts over with the second form.
 - Looking a setting or function up by name goes through all of the class, one by one. Remember the answer per class.
+- Enemy materials share the vector parameter `ColorChange` (0,0,0 by default), which also colours the teammates' knights.
+- Not used by the game's own controls: the middle mouse button and pressing the right stick.
+- An item's name is the text `Name` of the data from the pickup's `GetPickupConfigData`. It can hold a place for a number, `{Num}`.

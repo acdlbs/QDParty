@@ -2,6 +2,7 @@
 #include "../core/messages.hpp"
 #include "../core/motion.hpp"
 #include "../core/laststand.hpp"
+#include "../core/marks.hpp"
 #include "../core/threat.hpp"
 #include "../core/udp.hpp"
 #include <set>
@@ -179,6 +180,21 @@ int main() {
     }
     { // the level
         for (const int32_t n : {0, 63, 64, -1}) { auto d = WorldChange{1, 2, n, 5}.encode(); Reader r(d); r.num<uint8_t>(); CHECK(WorldChange::decode(r).has_value() == (n == 0 || n == 63)); }
+    }
+    { // who did it, and pointing things out
+        for (const int by : {0, 3, 4, 254, 255}) { auto d = WorldChange{1, 2, 0, 5, static_cast<uint8_t>(by)}.encode(); Reader r(d); r.num<uint8_t>(); const auto c = WorldChange::decode(r); CHECK(c.has_value() == (by < 4 || by == 255)); CHECK(!c || c->by == by); }
+        Ping p{Ping::Enemy, 7, 9, {1, 2, 3}}; auto d = p.encode(); { Reader r(d); r.num<uint8_t>(); const auto o = Ping::decode(r); CHECK(o && o->kind == Ping::Enemy && o->level == 7 && o->id == 9 && o->pos.z == 3); }
+        for (size_t n = 1; n < d.size(); ++n) { Reader r(std::span<const uint8_t>(d.data(), n)); r.num<uint8_t>(); CHECK(!Ping::decode(r)); }
+        d[1] = 4; { Reader r(d); r.num<uint8_t>(); CHECK(!Ping::decode(r)); }
+        auto far_ = Ping{Ping::Spot, 1, 0, {1e9f, 0, 0}}.encode(); { Reader r(far_); r.num<uint8_t>(); CHECK(!Ping::decode(r)); }
+        const Aim a{{0, 0, 0}, {1, 0, 0}, 1000};
+        CHECK(aimedAt(a, {500, 0, 0}, 50) == 0.f); CHECK(aimedAt(a, {500, 40, 0}, 50)); CHECK(!aimedAt(a, {500, 200, 0}, 50)); CHECK(!aimedAt(a, {-500, 0, 0}, 50)); // behind
+        CHECK(aimedAt(a, {1100, 0, 0}, 50)); CHECK(!aimedAt(a, {1500, 0, 0}, 50)); CHECK(*aimedAt(a, {500, 10, 0}, 50) < *aimedAt(a, {500, 30, 0}, 50)); // behind the wall; the better one
+        Marks m; CHECK(m.put(1, p, 0)); CHECK(!m.put(1, p, 0.2)); CHECK(m.put(2, p, 0.2)); CHECK(m.put(1, p, 1) && m.all.size() == 2); // one for each player
+        m.tidy(12.5); CHECK(m.all.size() == 1); m.taken(9); CHECK(m.all.size() == 1); m.put(3, {Ping::Item, 7, 9, {}}, 12.5); m.taken(9); CHECK(m.all.size() == 1); m.left(1); CHECK(m.all.empty());
+        CHECK(withoutBlanks("{Num} Ancient Coins") == "Ancient Coins" && withoutBlanks("Jar Hammer") == "Jar Hammer" && withoutBlanks("{Num}").empty() && withoutBlanks("a {b") == "a {b");
+        Feed f; for (int i = 0; i < 40; ++i) f.add(std::to_string(i), 1); f.update(0); CHECK(f.shown.size() == 5 && f.shown[0].text == "0"); f.update(5); CHECK(f.shown[4].text == "4");
+        f.update(6.1); CHECK(f.shown.size() == 1); size_t lines = 0; std::string last; for (double t = 6.2; t < 40; t += 0.1) { f.update(t); if (!f.shown.empty()) last = f.shown.back().text; lines = std::max(lines, f.shown.size()); } CHECK(lines <= 5 && f.shown.empty() && last == "and 35 more");
     }
     { // shots
         ShotSpawn s{2.5, 7, 9, 11, "/Game/Enemies/Shared/A.A_C", {1, 2, 3}, {4, 5, 6}, 17}; auto d = s.encode(); Reader r(d); r.num<uint8_t>(); auto o = ShotSpawn::decode(r);

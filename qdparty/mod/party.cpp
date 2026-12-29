@@ -119,21 +119,38 @@ void Hud::draw(UObject* hud, int width, int height) {
         text(hint, {0.6f, 0.57f, 0.5f, 1}, width / 2.f, top + 10 * unit, 1.1f, true);
         return;
     }
+    const auto own = [&](int player) { if (player < 0) return bone; const auto t = Game::tint(player); return Color{std::pow(t.r, 1.5f), std::pow(t.g, 1.5f), std::pow(t.b, 1.5f), 1}; };
+    struct F3 { float x, y, z; };
     float y = 170 * unit;
     for (const auto& m : mates) {
         const float x = 40 * unit, w = 260 * unit, share = m.maxHealth > 0 ? std::clamp(m.health / m.maxHealth, 0.f, 1.f) : 0;
-        text(m.name + (m.down ? "  DOWN" : m.here ? "" : "  elsewhere"), m.down ? blood : bone, x, y, 1.3f, false);
+        text(m.name + (m.down ? "  DOWN" : m.here ? "" : "  elsewhere"), m.down ? blood : own(m.player), x, y, 1.3f, false);
         rect(dark, x, y + 26 * unit, w, 9 * unit);
         rect(blood, x, y + 26 * unit, w * share, 9 * unit);
         y += 52 * unit;
         if (!m.here || m.distance > 6000) continue;
-        struct F3 { float x, y, z; };
         Call project(hud, STR("Project"));
         project.set(STR("Location"), F3{m.pos.x, m.pos.y, m.pos.z + 125});
         if (!project.run()) continue;
         const F3 at = project.get<F3>(STR("ReturnValue"));
         if (at.z <= 0 || at.x < 0 || at.x > width || at.y < 0 || at.y > height) continue; // behind, or off the screen
-        text(m.down ? "Raise " + m.name : m.name, m.down ? gold : bone, at.x, at.y, m.down ? 1.5f : 1.1f, true);
+        text(m.down ? "Raise " + m.name : m.name, m.down ? gold : own(m.player), at.x, at.y, m.down ? 1.5f : 1.1f, true);
+    }
+    y += 12 * unit;
+    for (const auto& l : feed.shown) { text(l.text, own(l.player), 40 * unit, y, 1.35f, false); y += 32 * unit; }
+    for (const auto& m : marks) {
+        Call project(hud, STR("Project"));
+        project.set(STR("Location"), F3{m.pos.x, m.pos.y, m.pos.z});
+        if (!project.run()) continue;
+        const F3 at = project.get<F3>(STR("ReturnValue"));
+        if (at.z <= 0 || at.x < 0 || at.x > width || at.y < 0 || at.y > height) continue;
+        const float r = 11 * unit;
+        const auto diamond = [&](Color c, float size, float thick) {
+            const float x[] = {at.x, at.x + size, at.x, at.x - size}, z[] = {at.y - size, at.y, at.y + size, at.y};
+            for (int i = 0; i < 4; ++i) Call(hud, STR("DrawLine")).set(STR("StartScreenX"), x[i]).set(STR("StartScreenY"), z[i]).set(STR("EndScreenX"), x[(i + 1) % 4]).set(STR("EndScreenY"), z[(i + 1) % 4]).set(STR("LineColor"), c).set(STR("LineThickness"), thick).run();
+        };
+        diamond({0, 0, 0, 0.8f}, r, 6 * unit); diamond(own(m.player), r, 3 * unit);
+        text(m.text, own(m.player), at.x, at.y - 40 * unit, 1.1f, true);
     }
     if (!message.empty()) text(message, blood, width / 2.f, height * 0.33f, 3.f, true);
     if (!small.empty()) text(small, bone, width / 2.f, height * 0.40f, 1.5f, true);
