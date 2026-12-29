@@ -21,6 +21,7 @@ StringType wide(const std::string& s) { return StringType(s.begin(), s.end()); }
 struct Settings {
     std::string name = "Player", address, key, autoStart, testLevel;
     float testStep = 0;
+    int testHits = 0;
     bool testKill = false, testVisit = false, testNoTargets = false;
     uint16_t port = 27800;
 
@@ -47,6 +48,7 @@ struct Settings {
             if (k == "Address") s.address = v;
             if (k == "Key") s.key = v;
             if (k == "AutoStart") s.autoStart = v; // host or join: for tests
+            if (k == "TestHits") s.testHits = std::atoi(v.c_str());
             if (k == "TestKill") s.testKill = v == "1";
             if (k == "TestNoTargets") s.testNoTargets = v == "1";
             if (k == "TestVisit") s.testVisit = v == "1";
@@ -88,6 +90,8 @@ class QDParty final : public CppUserModBase {
     double nextChoice = 0;
     double nextState = 0, nextReport = 0, nextEnemies = 0;
     float hurtSent = 0, hurtTaken = 0;
+    int testHits = 0;
+    double nextTestHit = 0;
     int hostEnemies = 0, killsShown = 0;
     uint32_t testKilled = 0;
     std::string autoStart;
@@ -99,7 +103,7 @@ class QDParty final : public CppUserModBase {
 public:
     QDParty() {
         ModName = STR("QDParty");
-        ModVersion = STR("0.2.0");
+        ModVersion = STR("0.4.0");
         ModDescription = STR("Co-op for Queen's Domain");
         const Input::Handler::ModifierKeyArray ctrl{Input::ModifierKey::CONTROL};
         register_keydown_event(Input::Key::F5, ctrl, [this] { command = Host; });
@@ -111,6 +115,10 @@ public:
         targeting.onHurt = [this](int p, float amount) {
             hurtSent += amount;
             session.send(qdp::Hurt{amount}.encode(), true, p);
+        };
+        enemies.onHit = [this](uint32_t id, float amount) {
+            session.send(qdp::EnemyHit{id, amount}.encode(), true, 0);
+            if (Settings::testing()) log("test: hit " + enemies.describe(id) + " for " + std::to_string(int(amount)));
         };
         session.onMessage = [this](int from, std::span<const uint8_t> d) { receive(from, d); };
     }
@@ -184,6 +192,11 @@ private:
             enemies.follow(now, me->level);
             if (enemies.kills != killsShown) { killsShown = enemies.kills; log("an enemy died in the host's game: " + enemies.describe(enemies.lastKill)); }
         }
+        if (testHits > 0 && me && now >= nextTestHit) {
+            nextTestHit = now + 2;
+            --testHits;
+            enemies.hurtNearest(me->pos, 15);
+        }
         if (now >= nextReport) {
             nextReport = now + (Settings::testing() ? 5 : 30);
             auto at = [](qdp::Vec3 v) { return std::to_string(int(v.x)) + " " + std::to_string(int(v.y)) + " " + std::to_string(int(v.z)); };
@@ -208,6 +221,7 @@ private:
             describeAt = 0;
             game.describe(now, Settings::file().replace_extension(".classes.txt"));
             log("test: described");
+            if (shown == S::Joined) testHits = Settings::load().testHits;
             if (me && Settings::load().testVisit) { // stand beside an enemy, far from the host
                 if (const auto e = enemies.nearest(me->pos)) { game.moveTo(now, *e + qdp::Vec3{250, 0, 60}); log("test: went to an enemy"); }
             }
@@ -248,6 +262,17 @@ private:
         }
         if (type == qdp::Msg::Hurt && from == 0 && shown == qdp::Session::State::Joined) {
             if (const auto h = qdp::Hurt::decode(r)) { hurtTaken += h->amount; game.hurtLocalPlayer(seconds(), h->amount); }
+            return;
+        }
+        if (type == qdp::Msg::EnemyHit && shown == qdp::Session::State::Hosting) {
+            const double now = seconds();
+            qdp::Interpolator::Sample at;
+            auto& t = team[static_cast<size_t>(from)];
+            const auto h = qdp::EnemyHit::decode(r);
+            if (!h || !t.motion.sample(now, at)) return;
+            const auto [enemy, share] = enemies.takeHit(*h, at.pos);
+            if (enemy) targeting.hit(enemy, from, share, now);
+            if (Settings::testing()) log("test: player " + std::to_string(from + 1) + " hit for " + std::to_string(int(h->amount)) + (enemy ? ": " : ", refused: ") + enemies.describe(h->id));
             return;
         }
         if (type != qdp::Msg::PlayerState) return;

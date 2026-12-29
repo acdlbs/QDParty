@@ -88,13 +88,14 @@ int main() {
         CHECK(!ProjectileSpawn::allowedClass("/Script/Engine.Actor")); CHECK(!ProjectileSpawn::allowedClass("/Game/Enemies/../UI/Menu.Menu_C"));
     }
     { // enemies
-        EnemyBatch b; b.level = 4; for (uint32_t i = 0; i < 60; ++i) b.enemies.push_back({i, {float(i), 2, 3}, -179.5f, i % 2 == 1});
+        EnemyBatch b; b.level = 4; for (uint32_t i = 0; i < 60; ++i) b.enemies.push_back({i, {float(i), 2, 3}, -179.5f, i % 2 == 1, i * 2.f});
         auto d = b.encode(); CHECK(d.size() <= kMaxPayload); Reader r(d); r.num<uint8_t>(); auto o = EnemyBatch::decode(r);
-        CHECK(o && o->enemies.size() == EnemyBatch::kMax && o->enemies[7].pos.x == 7 && o->enemies[7].dead && !o->enemies[8].dead && std::abs(o->enemies[3].yaw + 179.5f) < 0.02f);
+        CHECK(o && o->enemies.size() == EnemyBatch::kMax && o->enemies[7].pos.x == 7 && o->enemies[7].hp == 14 && o->enemies[7].dead && !o->enemies[8].dead && std::abs(o->enemies[3].yaw + 179.5f) < 0.02f);
         for (size_t i = 1; i < d.size(); i += 7) { Reader q(std::span(d).first(i)); q.num<uint8_t>(); CHECK(!EnemyBatch::decode(q)); }
     }
     { // damage: only a real, positive amount
-        for (float v : {12.5f, 0.f, -5.f, 1e9f, float(NAN), float(INFINITY)}) { auto d = Hurt{v}.encode(); Reader r(d); r.num<uint8_t>(); CHECK(Hurt::decode(r).has_value() == (v == 12.5f)); }
+        for (float v : {12.5f, 0.f, -5.f, 1e9f, float(NAN), float(INFINITY)}) { auto d = Hurt{v}.encode(); Reader r(d); r.num<uint8_t>(); CHECK(Hurt::decode(r).has_value() == (v == 12.5f));
+            auto e = EnemyHit{9, v}.encode(); Reader q(e); q.num<uint8_t>(); CHECK(EnemyHit::decode(q).has_value() == (v == 12.5f)); }
     }
     { // teammate movement
         Interpolator i; for (int k = 0; k <= 20; ++k) i.push({k * 0.05, {k * 10.f, 0, 0}, {200, 0, 0}, k % 2 ? -179.f : 179.f});

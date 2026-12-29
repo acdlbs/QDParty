@@ -220,6 +220,7 @@ constexpr float kEnemyRange = 10'000.f; // 100 m around any player
 
 bool flag(UObject* o, const TCHAR* name) { const auto* b = o->GetValuePtrByPropertyNameInChain<bool>(name); return b && *b; }
 void setAIDisabled(UObject* enemy, bool disabled) { if (auto* b = enemy->GetValuePtrByPropertyNameInChain<bool>(STR("bIsAIDisabled"))) *b = disabled; }
+float* hpOf(UObject* enemy) { return enemy->GetValuePtrByPropertyNameInChain<float>(STR("HP")); }
 AActor* managedEnemy(const FWeakObjectPtr& spawner) { return static_cast<AActor*>(objectProperty(spawner.Get(), STR("CurrentManagedEnemy"))); }
 } // namespace
 
@@ -252,7 +253,7 @@ std::vector<EnemyBatch> Enemies::report(double now, uint32_t level, const std::v
         for (const auto& p : players) d = std::min(d, (p - at).length());
         if (d >= kEnemyRange) continue;
         seen[id] = {FWeakObjectPtr(e), at};
-        found.push_back({d, {id, at, wrapDegrees(static_cast<float>(e->K2_GetActorRotation().GetYaw())), flag(e, STR("bDead"))}});
+        found.push_back({d, {id, at, wrapDegrees(static_cast<float>(e->K2_GetActorRotation().GetYaw())), flag(e, STR("bDead")), hpOf(e) ? *hpOf(e) : 0}});
     }
     // The nearest first: when there are too many for a few packets, the far ones are left out.
     std::sort(found.begin(), found.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
@@ -273,7 +274,7 @@ EnemyBatch Enemies::deaths(uint32_t level) {
     for (auto it = seen.begin(); it != seen.end() && out.enemies.size() < EnemyBatch::kMax;) {
         UObject* e = it->second.enemy.Get();
         if (e && !flag(e, STR("bDead"))) { ++it; continue; }
-        if (e) out.enemies.push_back({it->first, it->second.pos, 0, true});
+        if (e) out.enemies.push_back({it->first, it->second.pos, 0, true, 0});
         it = seen.erase(it);
     }
     return out;
@@ -288,6 +289,7 @@ void Enemies::receive(const EnemyBatch& batch, double now) {
         t.motion.push({now, e.pos, {}, e.yaw});
         t.heard = now;
         t.dead = e.dead;
+        t.hostHp = e.hp;
     }
 }
 
@@ -307,19 +309,33 @@ void Enemies::follow(double now, uint32_t level) {
             continue;
         }
         ++stats.fromHost;
+        // Killed here before the host has said so: the last hit still has to count there.
+        if (UObject* was = t.enemy.Get(); was && was != e && t.driven && t.hp > 0 && !t.killed && flag(was, STR("bDead"))) {
+            if (onHit) onHit(it->first, t.hp);
+            t.hp = 0;
+        }
         Interpolator::Sample want;
         if (e && t.motion.sample(now, want)) {
-            if (t.enemy.Get() != e) { t.enemy = e; t.killed = false; t.firstGap = -1; }
+            if (t.enemy.Get() != e) { t.enemy = e; t.killed = false; t.firstGap = -1; t.hp = -1; }
             ++stats.matched;
             const float off = (toVec(e->K2_GetActorLocation()) - want.pos).length();
             if (t.firstGap < 0) t.firstGap = off;
             first += t.firstGap; gap += off;
             if (t.dead && !t.killed) {
                 t.killed = true;
-                if (!flag(e, STR("bDead"))) { Call(e, STR("Kill")).set(STR("NoRewards"), true).run(); ++kills; lastKill = it->first; }
+                if (!flag(e, STR("bDead"))) { Call(e, STR("Kill")).run(); ++kills; lastKill = it->first; }
             } else if (!t.dead) {
                 setAIDisabled(e, true);
                 t.driven = true;
+                if (float* hp = hpOf(e)) {
+                    if (t.hp >= 0 && *hp < t.hp - 0.01f) { // this player hurt it
+                        if (const float lost = t.hp - std::max(*hp, 0.f); onHit && lost > 0) onHit(it->first, lost);
+                        t.hitAt = now;
+                    }
+                    // The host's number is the true one, once it has had time to count this player's hits.
+                    if (now - t.hitAt > 0.6) *hp = t.hostHp;
+                    t.hp = *hp;
+                }
                 FHitResult hit{};
                 e->K2_SetActorLocationAndRotation(toUnreal(want.pos), facing(want.yaw), false, hit, true);
             }
@@ -334,7 +350,7 @@ std::string Enemies::describe(uint32_t id) {
     AActor* e = s == spawners.end() ? nullptr : managedEnemy(s->second);
     if (!e) return std::to_string(id) + " is gone";
     const auto n = e->GetName();
-    return std::to_string(id) + " " + std::string(n.begin(), n.end()) + (flag(e, STR("bDead")) ? " dead" : " alive");
+    return std::to_string(id) + " " + std::string(n.begin(), n.end()) + (flag(e, STR("bDead")) ? " dead" : " alive") + (hpOf(e) ? " hp " + std::to_string(int(*hpOf(e))) : "");
 }
 
 std::optional<Vec3> Enemies::nearest(Vec3 to) {
@@ -343,6 +359,29 @@ std::optional<Vec3> Enemies::nearest(Vec3 to) {
         const Vec3 at = toVec(e->K2_GetActorLocation());
         if (at.length() > 1 && (!best || (at - to).length() < (*best - to).length())) best = at;
     }
+    return best;
+}
+
+std::pair<UObject*, float> Enemies::takeHit(const EnemyHit& hit, Vec3 player) {
+    const auto s = spawners.find(hit.id);
+    AActor* e = s == spawners.end() ? nullptr : managedEnemy(s->second);
+    if (!e || flag(e, STR("bDead")) || (toVec(e->K2_GetActorLocation()) - player).length() > kEnemyRange) return {nullptr, 0.f};
+    Call health(e, STR("Enemy_GetHP"));
+    const float max = health.run() ? health.get<float>(STR("Max")) : 0;
+    Call(e, STR("Force Aggro")).run();
+    if (!Call(e, STR("DamageHP")).set(STR("ReceivedHPDamage"), hit.amount).run()) return {nullptr, 0.f};
+    // DamageHP only counts down; the game's own hits then kill. Everyone gets a kill's rewards in their own game.
+    if (const float* hp = hpOf(e); hp && *hp <= 0 && !flag(e, STR("bDead"))) Call(e, STR("Kill")).run();
+    return {e, max > 0 ? hit.amount / max : 0.1f};
+}
+
+uint32_t Enemies::hurtNearest(Vec3 to, float amount) {
+    uint32_t best = 0; AActor* enemy = nullptr; float d = 1e9f;
+    for (auto& [id, s] : spawners) if (AActor* e = managedEnemy(s)) {
+        const Vec3 at = toVec(e->K2_GetActorLocation());
+        if (at.length() > 1 && !flag(e, STR("bDead")) && (at - to).length() < d) { d = (at - to).length(); best = id; enemy = e; }
+    }
+    if (enemy) Call(enemy, STR("DamageHP")).set(STR("ReceivedHPDamage"), amount).run();
     return best;
 }
 
@@ -512,6 +551,10 @@ void Targeting::update(Game& game, double now, const std::array<Player, kMaxPlay
         see(e, c, c.player > 0 ? bodies[static_cast<size_t>(c.player)].Get() : nullptr, c.player > 0 ? who[static_cast<size_t>(c.player)].distance : 0);
     }
     std::erase_if(choices, [&](const auto& x) { return now - x.second.seen > 5; });
+}
+
+void Targeting::hit(UObject* enemy, int player, float share, double now) {
+    if (const auto c = choices.find(enemy); c != choices.end()) c->second.threat.hit(player, share, now);
 }
 
 void Targeting::stop() {

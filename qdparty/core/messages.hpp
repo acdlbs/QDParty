@@ -8,7 +8,7 @@ namespace qdp {
 constexpr float kWorldLimit = 4'000'000.f; // 40 km: anything further is a bad packet
 inline bool sane(Vec3 v) { return std::abs(v.x) < kWorldLimit && std::abs(v.y) < kWorldLimit && std::abs(v.z) < kWorldLimit; }
 
-enum class Msg : uint8_t { PlayerState = 1, ProjectileSpawn, ProjectileState, ProjectileEnd, Enemies, Hurt };
+enum class Msg : uint8_t { PlayerState = 1, ProjectileSpawn, ProjectileState, ProjectileEnd, Enemies, Hurt, EnemyHit };
 
 struct PlayerState {
     uint32_t level = 0; // hash of the level's name: players in different levels do not see each other
@@ -65,8 +65,8 @@ struct ProjectileEnd {
 
 // Where the host's enemies are. An enemy is named by its spawner, which the level places alike in every game.
 struct EnemyBatch {
-    struct Enemy { uint32_t id = 0; Vec3 pos; float yaw = 0; bool dead = false; };
-    static constexpr size_t kMax = 55; // fits one packet
+    struct Enemy { uint32_t id = 0; Vec3 pos; float yaw = 0; bool dead = false; float hp = 0; };
+    static constexpr size_t kMax = 45; // fits one packet
     uint32_t level = 0;
     std::vector<Enemy> enemies;
     Bytes encode() const {
@@ -74,7 +74,7 @@ struct EnemyBatch {
         const size_t n = std::min(enemies.size(), kMax); w.num(static_cast<uint8_t>(n));
         for (size_t i = 0; i < n; ++i) {
             const auto& e = enemies[i];
-            w.num(e.id); w.vec(e.pos); w.num(static_cast<int16_t>(std::clamp(e.yaw, -180.f, 180.f) * 180.f)); w.num(static_cast<uint8_t>(e.dead));
+            w.num(e.id); w.vec(e.pos); w.num(static_cast<int16_t>(std::clamp(e.yaw, -180.f, 180.f) * 180.f)); w.num(static_cast<uint8_t>(e.dead)); w.num(e.hp);
         }
         return w.out;
     }
@@ -82,7 +82,7 @@ struct EnemyBatch {
         EnemyBatch b; b.level = r.num<uint32_t>(); const size_t n = r.num<uint8_t>();
         if (!r.ok || n > kMax) return std::nullopt;
         for (size_t i = 0; i < n; ++i) {
-            Enemy e; e.id = r.num<uint32_t>(); e.pos = r.vec(); e.yaw = r.num<int16_t>() / 180.f; e.dead = r.num<uint8_t>() != 0;
+            Enemy e; e.id = r.num<uint32_t>(); e.pos = r.vec(); e.yaw = r.num<int16_t>() / 180.f; e.dead = r.num<uint8_t>() != 0; e.hp = r.num<float>();
             if (!r.ok || !sane(e.pos)) return std::nullopt;
             b.enemies.push_back(e);
         }
@@ -95,5 +95,13 @@ struct Hurt {
     float amount = 0;
     Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::Hurt)); w.num(amount); return w.out; }
     static std::optional<Hurt> decode(Reader& r) { Hurt h; h.amount = r.num<float>(); if (!r.done() || !(h.amount > 0) || h.amount > 100'000) return std::nullopt; return h; }
+};
+
+// A joined player to the host: I took this much health off your enemy.
+struct EnemyHit {
+    uint32_t id = 0;
+    float amount = 0;
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::EnemyHit)); w.num(id); w.num(amount); return w.out; }
+    static std::optional<EnemyHit> decode(Reader& r) { EnemyHit h; h.id = r.num<uint32_t>(); h.amount = r.num<float>(); if (!r.done() || !(h.amount > 0) || h.amount > 100'000) return std::nullopt; return h; }
 };
 } // namespace qdp

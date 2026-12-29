@@ -4,20 +4,21 @@ Our own co-op mod for Queen's Domain: a UE4SS 4.0.0 C++ mod, written from scratc
 for *what* a co-op mod for this game has to do (its README, and the behavior notes in
 [`docs/RE_NOTES.md`](../docs/RE_NOTES.md)). None of its code or files are used here.
 
-## Status: 0.3.0, an early base, not yet playable co-op
+## Status: 0.4.0, an early base, not yet playable co-op
 
 | | |
 |---|---|
 | Host and join by address and key, up to 4 players | works: tested with two copies of the game on one PC |
 | Teammates appear as a knight and move | works in a screenshot and both logs; no animation, and no helmet yet |
 | Enemies follow the host's | 66 of 66 near the start matched by spawner: about 60 cm apart before, 0 to 2 cm after. Place and facing only: no attack animations |
-| An enemy killed in the host's game dies in the others | works for a kill made by a test, not yet by a weapon |
+| An enemy killed in the host's game dies in the others | works for kills made by a test, not tried with a weapon |
 | Packet loss, reordering, junk packets, wrong key, full session, different game version | covered by the core tests |
 | Enemies fight every player | with player 2 beside enemies and the host 30 m away: 7 attacks and 106 damage to player 2, none to the host. Same test with targeting off: none. Melee enemies only so far |
 | Damage from the host's enemies reaches the joined player | the amounts match in both logs; a dead teammate is left alone |
+| A joined player hurts and kills the host's enemies | health falls alike in both games and the enemy dies in both. The hits were made by a test calling the game's damage function, not by swinging a weapon. Kill rewards are meant to go to everyone: not checked |
 | Enemy shots aimed at the right player | the code is in, but no shooting enemy has been tested |
 | Projectile correction in flight | written and tested in the core, **not connected to the game yet** |
-| Joined players hurting enemies, down and revive, loot, doors, saves, bosses, menus | not started |
+| Enemy attack animations for joined players, down and revive, loot, doors, saves, bosses, menus | not started |
 
 Not tested: two real PCs, a real internet connection, more than two copies of the game.
 
@@ -53,9 +54,9 @@ For tests, `QDPARTY_INI` points a copy of the game at its own settings, which ma
 ## Roadmap
 
 1. **Teammates worth looking at**: walking and attack animation, the weapon in hand, name tags.
-2. **Enemies on the host's word**: place and death are done; health and attacks are next.
+2. **Enemies on the host's word**: place, health and death are done; attack animations are next.
 3. **Enemies fight everyone**: done for melee. The sight range is a guessed 30 m; bosses are untested.
 4. **Projectiles**: aimed at the enemy's own target and corrected in flight (`ProjectileTrack`).
-5. Joined players' hits count on the host; down and revive; checkpoints.
+5. Down and revive; checkpoints.
 6. Doors, lifts, pickups, shared loot; co-op saves kept apart from solo saves.
 7. Bosses, cutscenes, conversations; a menu; Steam invites.
