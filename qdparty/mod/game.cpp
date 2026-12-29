@@ -448,7 +448,7 @@ std::vector<UObject*> Enemies::all() {
     return out;
 }
 
-std::vector<EnemyBatch> Enemies::report(double now, uint32_t level, const std::vector<Vec3>& players) {
+std::vector<EnemyBatch> Enemies::report(double now, uint32_t level, const std::vector<Vec3>& players, bool all) {
     std::vector<std::pair<float, EnemyBatch::Enemy>> found;
     auto everyone = spawners;
     everyone.insert(summoned.begin(), summoned.end());
@@ -463,7 +463,9 @@ std::vector<EnemyBatch> Enemies::report(double now, uint32_t level, const std::v
         if (d >= (seen.count(id) ? kEnemyRange * 1.25f : kEnemyRange)) { seen.erase(id); continue; }
         auto& was = seen[id];
         if (was.enemy.Get() != e) was = {FWeakObjectPtr(e), at, {}, 0};
+        const bool moved = (was.pos - at).length() > 1;
         was.pos = at;
+        if (!all && (d > 4000 || (!moved && !flag(e, STR("bAggrod"))))) continue;
         found.push_back({d, {id, at, wrapDegrees(static_cast<float>(e->K2_GetActorRotation().GetYaw())), flag(e, STR("bDead")), hpOf(e) ? *hpOf(e) : 0, flag(e, STR("bAggrod")), inBossFight(e), false}});
     }
     // The nearest first: when there are too many for a few packets, the far ones are left out.
@@ -471,7 +473,7 @@ std::vector<EnemyBatch> Enemies::report(double now, uint32_t level, const std::v
     if (found.size() > 4 * EnemyBatch::kMax) found.resize(4 * EnemyBatch::kMax);
     std::vector<EnemyBatch> out;
     for (auto& [d, e] : found) {
-        if (out.empty() || out.back().enemies.size() == EnemyBatch::kMax) { out.emplace_back(); out.back().level = level; out.back().sent = now; out.back().toughness = toughness; }
+        if (out.empty() || out.back().enemies.size() == EnemyBatch::kMax) { out.emplace_back(); out.back().level = level; out.back().sent = now; out.back().toughness = toughness; out.back().counted = counted; }
         out.back().enemies.push_back(e);
     }
     return out;
@@ -527,7 +529,7 @@ EnemyBatch Enemies::deaths(uint32_t level) {
 void Enemies::receive(const EnemyBatch& batch, double now) {
     if (batch.sent > 0) clock.heard(batch.sent, now);
     if (batch.level != indexedLevel) return;
-    toughness = batch.toughness;
+    if (batch.sent >= newest) { toughness = batch.toughness; newest = batch.sent; }
     for (const auto& e : batch.enemies) {
         if (e.absent) {
             if (const auto t = tracks.find(e.id); t != tracks.end() && now - t->second.diedAt < 15) continue; // it dies here too
@@ -540,6 +542,9 @@ void Enemies::receive(const EnemyBatch& batch, double now) {
         if (!e.dead && now - t.diedAt < 2) continue; // sent before it died, arrived after
         if (e.dead) t.diedAt = now;
         if (!e.dead) t.motion.push({batch.sent, e.pos, {}, e.yaw});
+        if (!e.dead && batch.sent < t.sent) continue; // overtaken: only where it was then is of use
+        t.sent = std::max(t.sent, batch.sent);
+        if (batch.sent > 0) t.counted = batch.counted[static_cast<size_t>(self)];
         t.heard = now;
         t.dead = e.dead;
         t.hostHp = e.hp;
@@ -841,7 +846,7 @@ void Enemies::follow(double now, uint32_t level, Vec3 me) {
         ++stats.fromHost;
         // Killed here before the host has said so: the last hit still has to count there.
         if (UObject* was = t.enemy.Get(); was && was != e && t.driven && t.hp > 0 && !t.killed && flag(was, STR("bDead"))) {
-            if (onHit) onHit({it->first, t.hp});
+            if (onHit) { ++hits; onHit({it->first, t.hp}); }
             t.hp = 0;
         }
         // The host has one that this game has not. Not at once: it may be on its way, or just have died here.
@@ -860,7 +865,7 @@ void Enemies::follow(double now, uint32_t level, Vec3 me) {
         if (e && toVec(e->K2_GetActorLocation()).length() < 1) { ++stats.unplaced; ++it; continue; }
         Interpolator::Sample want;
         if (e && t.motion.sample(show, want)) {
-            if (t.enemy.Get() != e) { t.enemy = e; t.killed = false; t.killTries = 0; t.nextKill = 0; t.firstGap = -1; t.hp = -1; t.shownAwake = false; }
+            if (t.enemy.Get() != e) { t.enemy = e; t.health.clear(); t.killed = false; t.killTries = 0; t.nextKill = 0; t.firstGap = -1; t.hp = -1; t.shownAwake = false; }
             ++stats.matched;
             const float off = (toVec(e->K2_GetActorLocation()) - want.pos).length();
             if (t.firstGap < 0) t.firstGap = off;
@@ -896,16 +901,16 @@ void Enemies::follow(double now, uint32_t level, Vec3 me) {
                         if (const float lost = t.hp - std::max(*hp, 0.f); onHit && lost > 0) {
                             // The host's game counts everyone's hits towards a stagger; this one alone would decide differently.
                             float* last = e->GetValuePtrByPropertyNameInChain<float>(STR("LastHitStaggerDamage"));
+                            t.health.hit(++hits, lost);
                             onHit({it->first, lost, last ? std::clamp(*last, 0.f, 100'000.f) : 0.f, sword && t.sword ? std::clamp(*t.sword - *sword, 0.f, 100'000.f) : 0.f});
                             if (last) *last = 0;
                             if (auto* stacks = e->GetValuePtrByPropertyNameInChain<float>(STR("StaggerStacks"))) *stacks = 0;
                         }
-                        t.hitAt = now;
                     }
-                    // The host's number is the true one, once it has had time to count this player's hits.
-                    if (now - t.hitAt > 0.6) {
-                        const float lost = *hp - t.hostHp;
-                        *hp = t.hostHp;
+                    // The host's number is the true one, less this player's hits it does not have yet.
+                    if (const float left = t.health.show(t.hostHp, t.counted); *hp > 0 || !t.health.waiting()) {
+                        const float lost = *hp - left;
+                        *hp = left;
                         if (std::abs(lost) > 0.01f && t.boss) { tellOfHit(e, std::max(lost, 0.f)); hitSteps(e); }
                     }
                     t.hp = *hp;
@@ -958,6 +963,7 @@ void Enemies::record(std::ostream& out, double at) {
         if (!e || flag(e, STR("bDead"))) return;
         const Vec3 v = toVec(static_cast<AActor*>(e)->K2_GetActorLocation());
         out << std::format("{:.4f},{},{:.1f},{:.1f},{:.1f}\n", at, id, v.x, v.y, v.z);
+        if (const float* hp = hpOf(e)) out << std::format("{:.4f},{},{:.1f}\n", at, id, *hp); // three columns: its health
     };
     for (auto& [id, s] : seen) line(id, s.enemy.Get());
     for (auto& [id, t] : tracks) if (t.driven) line(id, t.enemy.Get());
@@ -1065,6 +1071,7 @@ void Enemies::release() {
     seen.clear();
     waiting.clear();
     clock.reset();
+    newest = 0; hits = 0; counted = {};
 }
 
 namespace {

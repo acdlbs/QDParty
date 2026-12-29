@@ -4,6 +4,7 @@
 #include "../core/laststand.hpp"
 #include "../core/threat.hpp"
 #include "../core/udp.hpp"
+#include <set>
 #include <cstdio>
 #include <memory>
 #include <random>
@@ -58,14 +59,14 @@ int main() {
         CHECK(h.left.size() == 1 && a.left.size() == 1 && a.s.players().size() == 2);
         h.s.leave(); run(n, {&h, &a}, 1); CHECK(a.s.state() == Session::State::Failed);
     }
-    { // heavy loss, reordering, repeats: reliable is complete and in order; unreliable never goes backwards
+    { // heavy loss, reordering, repeats: reliable is complete and in order; unreliable never comes twice
         Net n; n.loss = 0.3; n.jitter = 0.1; n.repeat = 0.1; Player h(n, 1), a(n, 2);
         h.s.host(cfg("Host")); a.s.join(cfg("Ann"), {1, 27800}, 0); run(n, {&h, &a}, 5); CHECK(a.s.state() == Session::State::Joined);
         for (uint32_t i = 0; i < 300; ++i) { h.s.send(msg(i), true); h.s.send(msg(100000 + i), false); run(n, {&h, &a}, 1 / 30.); }
         run(n, {&h, &a}, 30);
-        uint32_t rel = 0, un = 0, lastUn = 0; bool order = true;
-        for (auto& [f, d] : a.got) { const auto v = val(d); if (v < 100000) order &= v == rel++; else { order &= v > lastUn; lastUn = v; ++un; } }
-        CHECK(rel == 300); CHECK(order); CHECK(un > 100 && un < 300);
+        uint32_t rel = 0, un = 0; bool order = true; std::set<uint32_t> once;
+        for (auto& [f, d] : a.got) { const auto v = val(d); if (v < 100000) order &= v == rel++; else { order &= once.insert(v).second; ++un; } }
+        CHECK(rel == 300); CHECK(order); CHECK(un > 180 && un < 240); // 30 % lost, and nothing more
     }
     { // refusals and strangers
         Net n; Player h(n, 1), a(n, 2), b(n, 3), c(n, 4), d(n, 5), e(n, 6);
@@ -107,8 +108,16 @@ int main() {
         Interpolator i; for (int k = 0; k <= 20; ++k) i.push({k * 0.05, {k * 10.f, 0, 0}, {200, 0, 0}, k % 2 ? -179.f : 179.f});
         Interpolator::Sample o; CHECK(i.sample(0.525, o) && std::abs(o.pos.x - 105) < 0.5f && std::abs(o.yaw) > 178.9f && std::abs(o.vel.x - 200) < 1);
         CHECK(i.sample(9, o) && o.pos.x <= 241 && o.vel.x == 0); // stops soon after the last state instead of flying on
-        i.push({9.5, {500, 0, 0}, {}, 0}); i.push({9.53, {800, 0, 0}, {}, 0}); CHECK(i.sample(9.515, o) && o.pos.x == 800); // 3 m in a moment: moved, not walked
+        i.push({9.5, {500, 0, 0}, {}, 0}); i.push({9.53, {800, 0, 0}, {}, 0}); CHECK(i.sample(9.515, o) && o.pos.x == 500); CHECK(i.sample(9.531, o) && o.pos.x == 800); // 3 m in a moment: moved, not walked, and not early
         i.push({10, {90000, 0, 0}, {}, 0}); CHECK(i.sample(10, o) && o.pos.x == 90000);
+    }
+    { // one that was overtaken still counts, a repeat does not; an old one never brings back what was shown
+        Interpolator i; Interpolator::Sample o; for (double t : {0., .1, .3, .2, .2}) i.push({t, {t == .2 ? 50.f : 0.f, 0, 0}, {}, 0}); CHECK(i.sample(.2, o) && o.pos.x == 50); CHECK(i.sample(.25, o) && std::abs(o.pos.x - 25) < .1f);
+        i.push({.1, {99, 0, 0}, {}, 0}); CHECK(i.sample(.26, o) && o.pos.x < 25);
+    }
+    { // an enemy's health while two players hit it
+        HealthView h; CHECK(h.show(100, 0) == 100); h.hit(1, 10); h.hit(2, 10); CHECK(h.show(100, 0) == 80); CHECK(h.show(70, 0) == 50); // the friend's 30 shows at once
+        CHECK(h.show(60, 1) == 50); CHECK(h.show(50, 2) == 50 && !h.waiting()); h.hit(3, 80); CHECK(h.show(50, 2) == 1); CHECK(h.show(50, 3) == 50); CHECK(h.show(-3, 3) == -3);
     }
     { // smoothness on a bad connection: 40 ms and up to 90 ms more, 5 % lost, the other clock 1000 s ahead
         struct P { double due, sent; Vec3 pos; };

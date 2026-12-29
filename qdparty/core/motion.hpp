@@ -43,15 +43,14 @@ private:
 class Interpolator {
 public:
     struct Sample { double t; Vec3 pos, vel; float yaw; };
-    float teleport = 1000.f;      // a jump longer than this (10 m) is shown at once
+    float teleport = 1000.f;      // a jump longer than this (10 m) is made in one step, at its own moment
     float fastest = 4000.f;       // and so is one of over 2 m that would take more speed than this
+    // One that arrives after a newer one still tells where it was in between.
     void push(Sample s) {
-        if (!q.empty() && s.t <= q.back().t) return;
-        if (!q.empty()) {
-            const float jump = (s.pos - q.back().pos).length();
-            if (jump > teleport || (jump > 200 && jump > fastest * static_cast<float>(s.t - q.back().t))) q.clear();
-        }
-        q.push_back(s);
+        auto at = q.end();
+        while (at != q.begin() && std::prev(at)->t >= s.t) --at;
+        if (at != q.end() && (at->t == s.t || at == q.begin())) return;
+        q.insert(at, s);
         while (q.size() > 32) q.pop_front();
     }
     // out.vel is the speed actually shown, so that what is moved can also walk at that speed.
@@ -61,6 +60,11 @@ public:
         const Sample& a = q.front();
         if (q.size() == 1 || t <= a.t) { ahead(a, a.vel, t, out); return true; }
         const Sample& b = q[1];
+        const float way = (b.pos - a.pos).length();
+        if (way > teleport || (way > 200 && way > fastest * static_cast<float>(b.t - a.t))) { // put there, not walked
+            if (t >= b.t) ahead(b, b.vel, t, out); else { out = a; out.vel = {}; }
+            return true;
+        }
         const Vec3 pace = (b.pos - a.pos) * static_cast<float>(1.0 / (b.t - a.t));
         if (t >= b.t) { ahead(b, pace, t, out); return true; }
         const float f = static_cast<float>((t - a.t) / (b.t - a.t));

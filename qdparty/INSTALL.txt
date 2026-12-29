@@ -1,0 +1,31 @@
+QDParty: co-op for Queen's Domain, for up to 4 players
+======================================================
+
+Everything needed is in this zip. Everyone who plays needs the same version of it.
+
+INSTALL
+1. Close the game.
+2. In Steam, right-click Queen's Domain > Manage > Browse local files.
+3. Unzip everything in this zip into the folder that opens. Say yes to merging folders.
+   Right: the file dwmapi.dll is now in QueensDomain\Binaries\Win64, beside the game's program.
+   (Have you set up UE4SS yourself before? Then copy only the folder
+   QueensDomain\Binaries\Win64\ue4ss\Mods\QDParty, and keep your own UE4SS.)
+4. Start the game from Steam, load a save, and press F9 for the co-op menu.
+
+PLAY
+- One player hosts, and invites the others from the menu. The others accept the Steam invitation.
+- Ctrl+F7 leaves. Ctrl+F8 takes you to a teammate.
+- Co-op has saves of its own. Your normal saves are not played on. A copy of them now and then is still wise.
+
+GOOD TO KNOW
+- Close Queen's Domain before you start an online game that has anti-cheat.
+- An antivirus may be suspicious of dwmapi.dll or UE4SS.dll: loading code into a game is what they are for. They are
+  the unchanged files of UE4SS 4.0.0 (github.com/UE4SS-RE/RE-UE4SS, MIT License: see ue4ss\LICENSE).
+
+TURN OFF OR REMOVE
+- Off: rename dwmapi.dll to dwmapi.dll.off. The game then starts as if nothing was installed.
+- Remove: delete dwmapi.dll and the folder ue4ss, both in QueensDomain\Binaries\Win64.
+
+SOMETHING WRONG?
+The file QueensDomain\Binaries\Win64\ue4ss\Mods\QDParty\qdparty.log says what the mod did. It can have your join key
+and names in it: do not post it in public.

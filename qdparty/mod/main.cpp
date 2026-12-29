@@ -33,6 +33,7 @@ struct Settings {
     bool testRegroup = false;
     float testBeside = 250, testHealth = 0, testRescue = 0;
     std::string testHazard, testRest;
+    double testLeave = 0;
     bool testWake = false;
     std::string testTrials;
     int testSlot = -1;
@@ -77,6 +78,7 @@ struct Settings {
             if (k == "TestTrials") s.testTrials = v;
             if (k == "TestWake") s.testWake = v == "1";
             if (k == "TestRest") s.testRest = v;     // seconds after the start to rest
+            if (k == "TestLeave") s.testLeave = std::atof(v.c_str()); // seconds after the start to leave; back 5 s later
             if (k == "TestHits") s.testHits = std::atoi(v.c_str());
             if (k == "TestKill") s.testKill = v == "1";
             if (k == "TestNoTargets") s.testNoTargets = v == "1";
@@ -118,7 +120,7 @@ std::string newKey() {
 
 class QDParty final : public CppUserModBase {
     enum Command { None, Host, Join, Leave, Regroup, OwnSave };
-    struct Teammate { qdp::RemoteClock clock{1.0 / 30}; qdp::Interpolator motion; qdp::TeammateBody body; uint32_t level = 0; float health = 0, maxHealth = 100; bool down = false; float raising = 0; bool falling = false, watching = false; uint32_t attacks = 0, area = 0; double heard = -1e9, downAt = 0; };
+    struct Teammate { double sent = 0; qdp::RemoteClock clock{1.0 / 30}; qdp::Interpolator motion; qdp::TeammateBody body; uint32_t level = 0; float health = 0, maxHealth = 100; bool down = false; float raising = 0; bool falling = false, watching = false; uint32_t attacks = 0, area = 0; double heard = -1e9, downAt = 0; };
 
     std::atomic<int> command{None}; // keys arrive on UE4SS's thread, everything else runs on the game's
     qdp::UdpSocket socket;
@@ -158,7 +160,7 @@ class QDParty final : public CppUserModBase {
     bool testWoken = false; double describedAt = 0;
     uint32_t woken = 0;
     double wokenAt = -1e9;
-    double nextAnims = 0, bossToldAt = -1e9, testRestAt = 0, nextHazard = 0;
+    double nextAnims = 0, bossToldAt = -1e9, testRestAt = 0, testLeaveAt = 0, nextHazard = 0;
     qdp::Mortality mortality;
     qdp::Hud hud;
     bool wasDown = false, introSkipped = false;
@@ -175,6 +177,7 @@ class QDParty final : public CppUserModBase {
     static constexpr float kRaiseReach = 250;
     double nextChoice = 0;
     double nextState = 0, nextReport = 0, nextEnemies = 0;
+    bool everyEnemy = false;
     float hurtSent = 0, hurtTaken = 0;
     double spent = 0, longest = 0, longestFrame = 0, lastTick = 0, countedFrom = 0;
     int frames = 0;
@@ -194,7 +197,7 @@ class QDParty final : public CppUserModBase {
 public:
     QDParty() {
         ModName = STR("QDParty");
-        ModVersion = STR("0.9.0");
+        ModVersion = STR("0.10.0");
         ModDescription = STR("Co-op for Queen's Domain");
         const Input::Handler::ModifierKeyArray ctrl{Input::ModifierKey::CONTROL};
         register_keydown_event(Input::Key::F5, ctrl, [this] { command = Host; });
@@ -264,7 +267,7 @@ private:
         return s;
     }
 
-    void forget(int p) { auto& t = team[static_cast<size_t>(p)]; t.body.remove(); t.motion.clear(); t.clock.reset(); t.heard = -1e9; }
+    void forget(int p) { auto& t = team[static_cast<size_t>(p)]; t.body.remove(); t.motion.clear(); t.clock.reset(); t.heard = -1e9; t.sent = 0; enemies.counted[static_cast<size_t>(p)] = 0; }
 
     void tick() {
         if (broken) return;
@@ -284,6 +287,12 @@ private:
                 if (autoStart == "none") soloSkipAt = now + 5; // a new save starts with a scene
                 autoStart.clear();
             }
+        }
+        if (testLeaveAt > 0 && now > testLeaveAt) {
+            const bool away = shown == qdp::Session::State::Idle;
+            log(away ? "test: coming back" : "test: leaving");
+            command = away ? Join : Leave;
+            testLeaveAt = away ? -1 : now + 5;
         }
         if (soloSkipAt > 0 && now > soloSkipAt) { soloSkipAt = 0; game.skipIntro(now); }
         if (Settings::testing() && dissectAt >= 0 && GetEnvironmentVariableW(L"QDPARTY_DISSECT", nullptr, 0) > 0) {
@@ -356,13 +365,14 @@ private:
             session.send(s.encode(), false);
         }
         if (me && shown == S::Hosting && now >= nextEnemies) {
-            nextEnemies = now + 1.0 / 15;
+            nextEnemies = now + 1.0 / 30; // those that move near a player; every second time all of them
+            everyEnemy = !everyEnemy;
             std::vector<qdp::Vec3> players{me->pos};
             for (auto& t : team) { qdp::Interpolator::Sample s; if (t.level == me->level && now - t.heard < 5 && t.motion.sample(t.clock.show(now), s)) players.push_back(s.pos); }
             if (const auto dead = enemies.deaths(me->level); !dead.enemies.empty()) session.send(dead.encode(), true);
-            hostEnemies = 0;
+            if (everyEnemy) hostEnemies = 0;
             for (const auto& b : enemies.missing(now, me->level, me->pos)) session.send(b.encode(), false);
-            for (const auto& b : enemies.report(now, me->level, players)) { hostEnemies += int(b.enemies.size()); session.send(b.encode(), false); }
+            for (const auto& b : enemies.report(now, me->level, players, everyEnemy)) { if (everyEnemy) hostEnemies += int(b.enemies.size()); session.send(b.encode(), false); }
         }
         if (me && shown == S::Hosting) {
             for (const auto& s : enemies.summons(now, me->level)) session.send(s.encode(), true);
@@ -409,6 +419,7 @@ private:
             rules.passingOn = true;
             enemies.begin(now, {me->pos}, game.pawn(now), true);
             rules.passingOn = false;
+            enemies.self = session.self();
             enemies.follow(now, me->level, me->pos);
             hazards.follow(game, now, enemies.showing(), me->level, enemies);
             shots.trace = Settings::testing();
@@ -443,6 +454,7 @@ private:
                 static std::vector<std::pair<double, std::string>> trials = [] { std::vector<std::pair<double, std::string>> v; std::stringstream in(t0.testTrials); for (std::string p; std::getline(in, p, ',');) v.push_back({std::atof(p.c_str()), p.substr(p.find(' ') + 1)}); return v; }();
                 if (!trials.empty() && now - describedAt > trials.front().first) { const auto what = trials.front().second; trials.erase(trials.begin()); if (what == "regroup") { lastHurt = -1e9; regroup(now); } else if (what == "title") { log("test: to the title screen, slot " + std::to_string(saves.slot(game, now))); game.openLevel(now, "title_screen"); } else log("test: " + enemies.trial(what, game.pawn(now), me->pos)); }
             }
+            if (t0.testLeave > 0 && testLeaveAt == 0) testLeaveAt = now + t0.testLeave;
             if (const double wait = std::atof(t0.testRest.c_str()); wait > 0) {
                 if (testRestAt == 0) testRestAt = now + wait;
                 else if (testRestAt > 0 && now > testRestAt) { testRestAt = -1; log("test: resting"); rules.restAsked = true; }
@@ -880,7 +892,9 @@ private:
             qdp::Interpolator::Sample at;
             auto& t = team[static_cast<size_t>(from)];
             const auto h = qdp::EnemyHit::decode(r);
-            if (!h || !t.motion.sample(t.clock.show(now), at)) return;
+            if (!h) return;
+            ++enemies.counted[static_cast<size_t>(from)]; // also one that is refused: that player's game has to know
+            if (!t.motion.sample(t.clock.show(now), at)) return;
             rules.exact = true; // that player's game has divided a boss's damage already
             const auto [enemy, share] = enemies.takeHit(*h, at.pos);
             rules.exact = false;
@@ -892,6 +906,11 @@ private:
         const auto s = qdp::PlayerState::decode(r);
         if (!s) return;
         auto& t = team[static_cast<size_t>(from)];
+        if (s->sent < t.sent) { // overtaken by a newer one: only where they were then is of use
+            if (s->level == t.level) t.motion.push({s->sent, s->pos, s->vel, s->yaw});
+            return;
+        }
+        t.sent = s->sent;
         if (t.level != s->level) { t.motion.clear(); t.level = s->level; }
         t.heard = seconds();
         t.health = s->health;

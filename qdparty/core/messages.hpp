@@ -1,5 +1,7 @@
 // The game messages carried by a Session. Every decode validates the whole message.
 #pragma once
+#include <deque>
+#include <array>
 #include "wire.hpp"
 #include <algorithm>
 #include <optional>
@@ -104,9 +106,10 @@ struct EnemyBatch {
     double sent = 0;
     uint32_t level = 0;
     float toughness = 1; // bosses take this many times fewer damage, for the size of the party
+    std::array<uint32_t, 4> counted{}; // for each player: how many of their hits the health below has in it
     std::vector<Enemy> enemies;
     Bytes encode() const {
-        Writer w; w.num(static_cast<uint8_t>(Msg::Enemies)); w.num(sent); w.num(level); w.num(toughness);
+        Writer w; w.num(static_cast<uint8_t>(Msg::Enemies)); w.num(sent); w.num(level); w.num(toughness); for (const auto c : counted) w.num(c);
         const size_t n = std::min(enemies.size(), kMax); w.num(static_cast<uint8_t>(n));
         for (size_t i = 0; i < n; ++i) {
             const auto& e = enemies[i];
@@ -115,7 +118,7 @@ struct EnemyBatch {
         return w.out;
     }
     static std::optional<EnemyBatch> decode(Reader& r) {
-        EnemyBatch b; b.sent = r.num<double>(); b.level = r.num<uint32_t>(); b.toughness = r.num<float>(); const size_t n = r.num<uint8_t>();
+        EnemyBatch b; b.sent = r.num<double>(); b.level = r.num<uint32_t>(); b.toughness = r.num<float>(); for (auto& c : b.counted) c = r.num<uint32_t>(); const size_t n = r.num<uint8_t>();
         if (!r.ok || n > kMax || !(b.toughness >= 1 && b.toughness <= 10)) return std::nullopt;
         for (size_t i = 0; i < n; ++i) {
             Enemy e; e.id = r.num<uint32_t>(); e.pos = r.vec(); e.yaw = r.num<int16_t>() / 180.f; const auto f = r.num<uint8_t>(); e.dead = f & 1; e.awake = f & 2; e.boss = f & 4; e.absent = f & 8; e.hp = r.num<float>();
@@ -136,6 +139,25 @@ struct Hurt {
         if (!readEffects(r, h.effects) || !r.done() || !(h.amount >= 0) || h.amount > 100'000 || (h.amount == 0 && h.effects.empty())) return std::nullopt;
         return h;
     }
+};
+
+// What an enemy's health looks like to a joined player: the host's number, less this player's own hits that are not in
+// it yet. So friends' hits show at once, and one's own neither wait for the host nor jump back.
+class HealthView {
+public:
+    void hit(uint32_t number, float amount) { mine.push_back({number, amount}); }
+    float show(float host, uint32_t counted) {
+        while (!mine.empty() && static_cast<int32_t>(mine.front().number - counted) <= 0) mine.pop_front();
+        if (mine.empty()) return host;
+        float left = host;
+        for (const auto& m : mine) left -= m.amount;
+        return std::max(left, std::min(host, 1.f)); // whether it dies of them is the host's to say
+    }
+    bool waiting() const { return !mine.empty(); }
+    void clear() { mine.clear(); }
+private:
+    struct Hit { uint32_t number; float amount; };
+    std::deque<Hit> mine;
 };
 
 // A joined player to the host: I took this much health off your enemy.

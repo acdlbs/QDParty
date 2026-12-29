@@ -24,7 +24,7 @@ public:
 
 constexpr int kMaxPlayers = 4;
 constexpr size_t kMaxPayload = 1100;
-constexpr uint16_t kProtocol = 3;
+constexpr uint16_t kProtocol = 4;
 
 class Session {
 public:
@@ -35,7 +35,7 @@ public:
         std::string gameBuild;  // must match on both PCs
         double timeout = 10.0;  // seconds without a packet before a player counts as gone
     };
-    // from: player number. Unreliable messages may be lost, but never arrive older than one already delivered.
+    // from: player number. Unreliable messages may be lost or overtake each other, but none arrives twice.
     std::function<void(int from, std::span<const uint8_t> data)> onMessage;
     std::function<void(int player, const std::string& name)> onJoin;
     std::function<void(int player)> onLeave;
@@ -63,6 +63,7 @@ private:
         double lastHeard = 0, lastPing = -1, rtt = 0.1;
         uint32_t sendSeq = 0;
         std::array<uint32_t, kMaxPlayers> recvSeq{}; // newest unreliable packet, per original sender
+        std::array<uint64_t, kMaxPlayers> recvOlder{};       // which of the 64 before it came too
         std::array<uint32_t, kMaxPlayers> relaySeq{};
         uint32_t relOut = 0, relIn = 0;
         struct Pending { uint32_t seq; Bytes data; double sentAt; };

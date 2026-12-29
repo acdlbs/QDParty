@@ -196,8 +196,17 @@ void Session::deliver(int peerId, Reader& r, bool reliable) {
     if (!reliable) {
         const auto seq = r.num<uint32_t>();
         auto& last = peers[peerId].recvSeq[static_cast<size_t>(from)];
-        if (!r.ok || !newer(seq, last)) return;
-        last = seq;
+        auto& older = peers[peerId].recvOlder[static_cast<size_t>(from)]; // bit 0: the one just before the newest
+        if (!r.ok) return;
+        if (newer(seq, last)) {
+            const uint32_t on = seq - last;
+            older = on > 64 ? 0 : (on == 64 ? 0 : older << on) | uint64_t{1} << (on - 1);
+            last = seq;
+        } else {
+            const uint32_t back = last - seq;
+            if (back == 0 || back > 64 || older >> (back - 1) & 1) return; // a repeat, or too old to matter
+            older |= uint64_t{1} << (back - 1);
+        }
     }
     const int to = r.num<int8_t>();
     if (!r.ok) return;

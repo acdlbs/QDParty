@@ -78,7 +78,9 @@ private:
 // Enemies follow the host: the host reports its own, a joined game moves its copies of the same ones.
 class Enemies {
 public:
-    std::vector<EnemyBatch> report(double now, uint32_t level, const std::vector<Vec3>& players); // host
+    std::vector<EnemyBatch> report(double now, uint32_t level, const std::vector<Vec3>& players, bool all = true); // host; not all: those that move near a player
+    std::array<uint32_t, kMaxPlayers> counted{};           // host: hits heard from each player
+    int self = 0;                                          // joined: which player this is
     // Host: enemies that died since the last call. Send these reliably; report() no longer lists them.
     EnemyBatch deaths(uint32_t level);
     std::vector<EnemyAnim> animations(double now);  // host: what began or stopped since the last call
@@ -135,7 +137,7 @@ public:
     double showing() const { return shownNow; } // joined: the moment of the host's game now shown
     struct Stats { int fromHost = 0, matched = 0, unplaced = 0; float firstGap = 0, gap = 0, farthest = 0; uint32_t which = 0; } stats;           // gaps in cm, averages
 private:
-    struct Track { Interpolator motion; double heard = 0; double diedAt = -1e9; bool dead = false, killed = false, driven = false; float firstGap = -1, hostHp = 0, hp = -1; double hitAt = -1e9; std::string hold; float holdRate = 1; int killTries = 0; double nextKill = 0; bool awake = false, boss = false, shownAwake = false; Vec3 at; double lacking = 0, nextSpawn = 0, nextStage = 0; std::optional<float> sword; int spawnTries = 0; RC::Unreal::FWeakObjectPtr enemy; };
+    struct Track { Interpolator motion; double heard = 0; double diedAt = -1e9; bool dead = false, killed = false, driven = false; float firstGap = -1, hostHp = 0, hp = -1; HealthView health; uint32_t counted = 0; double sent = 0; std::string hold; float holdRate = 1; int killTries = 0; double nextKill = 0; bool awake = false, boss = false, shownAwake = false; Vec3 at; double lacking = 0, nextSpawn = 0, nextStage = 0; std::optional<float> sword; int spawnTries = 0; RC::Unreal::FWeakObjectPtr enemy; };
     std::map<uint32_t, RC::Unreal::FWeakObjectPtr> spawners; // and enemies placed in the level without one
     std::map<uint32_t, Track> tracks;
     struct Seen { RC::Unreal::FWeakObjectPtr enemy; Vec3 pos; std::string montage; float position = 0; bool holding = false; int repeats = 0; double began = 0, told = 0; };
@@ -147,7 +149,8 @@ private:
     std::map<uint32_t, double> shownSince; // spawners whose part of the map is there, and since when
     std::map<uint32_t, Seen> seen; // host: the enemies reported last
     uint32_t indexedLevel = 0;
-    double shownNow = 0;
+    double shownNow = 0, newest = 0; // newest: sent with the newest batch heard
+    uint32_t hits = 0;                // joined: this player's hits so far; the host counts the same ones
     int32_t cursor = 0;
     RC::Unreal::UClass* spawnerClass = nullptr;
     RC::Unreal::UClass* savableClass = nullptr;

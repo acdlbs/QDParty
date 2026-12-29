@@ -3,17 +3,18 @@
 Our own co-op mod for Queen's Domain: a UE4SS 4.0.0 C++ mod, written from scratch. It needs no other co-op mod and
 contains no code or files of one.
 
-## Status: 0.9.0, playable by design, not yet played by two people
+## Status: 0.10.0, playable by design, not yet played by people on different PCs
 
 | | |
 |---|---|
-| Host and join by address and key, up to 4 players | works: tested with two copies of the game on one PC |
+| Host and join by address and key, up to 4 players | works: tested with two and three copies of the game on one PC. Four at once is not tried. A player who left and came back during a three-player session matched again |
 | An enemy killed in the host's game dies in the others | works for kills made by a test, not tried with a weapon |
 | Packet loss, reordering, junk packets, wrong key, full session, different game version | covered by the core tests |
 | Enemies fight every player | with player 2 beside enemies and the host 30 m away: 7 attacks and 106 damage to player 2, none to the host. There is no fair comparison run yet: with targeting off the mod makes no body and counts no attacks, so that run could only show zero. Melee enemies only so far |
 | Damage from the host's enemies reaches the joined player | the amounts match in both logs; a dead teammate is left alone |
 | A joined player hurts and kills the host's enemies | health falls alike in both games and the enemy dies in both. The hits were made by a test calling the game's damage function, not by swinging a weapon. Player 2's hits also count towards staggering an enemy |
-| Enemies are in the same place in both games | compared with the host at the same moment, two copies on one PC, about 80 enemies: within 30 m of a player 99 % of samples within about 10 cm, worst about 40 cm; at any distance 99 % within about 30 cm, worst about 1 m. With 155 ms ping and 3 % loss: 99 % within 25 cm near players, worst 1.8 m. Joined games show the host about 0.1-0.2 s late |
+| Enemies are in the same place in both games | compared with the host at the same moment, two copies on one PC, about 80 enemies: within 30 m of a player 99 % of samples within about 10 cm, worst about 40 cm; at any distance 99 % within about 30 cm, worst about 1 m. With three copies, about 165 ms ping, jitter and 3 % loss: 99 % within 4 to 10 cm near players, worst about 20 cm (0.9.0 on the same connection: 25 cm and, for a moment, 28 m). An enemy put back in its place, as after a rest, can be shown there up to about 0.1 s late. Joined games show the host about 0.1-0.2 s late |
+| Enemies have the same health in every game | three players hitting the same enemies: a difference lasts 0.2 to 0.6 s, the time the news takes. Friends' hits show while you are hitting too: the host says which of your hits its number has in it |
 | Enemy attack animations in joined games | played at the moment they belong to; no failures in the test log, not yet judged by eye |
 | No hitches from the mod | 1-2 ms a frame; longest frame 17 ms at 110-140 frames a second |
 | Teammates move smoothly | over a simulated bad connection (about 155 ms ping, jitter, 3 % loss): typically 0.2 cm from where they really were, 99 % within 1.5 cm |
@@ -23,13 +24,13 @@ contains no code or files of one.
 | Saves are copied to `QDPartyBackups` when a session starts | tested with a dummy save |
 | Teammates' names, health and prompts on screen; a knight with helmet and axe that walks and swings | seen in screenshots |
 | Enemy shots | 8 arrows from a Mossy Archer flew at player 2, and player 2's copies were within 1 cm of the host's path at the same moment. Whether a shot hits is decided in the game of the player it hits. Arrows hurt player 2. Lasers and ground waves are not covered |
-| Bosses | player 2 started the fight, both games then had the same boss awake with the same health and stage, and it died in both: the green dragon and his rider, the red dragon, the bridge lord, the two blood lords, the fish wife and her guards, both Whale Kings, the Black Mage and his skeletons, the Necronomicon (from reading the book), the Executioner, the shrine boss, both pairs of castle robots and knights, the blood pool in the castle, the hellbat, and the Queen's first stage. Of the blood pool in the depths the fight and its knights matched, but the end was not followed in both. The blows were made by a test, so no boss has been fought by hand. Bosses have more health with more players (`BossHealthPerPlayer`, 0.6 each) |
+| Bosses | player 2 started the fight, both games then had the same boss awake with the same health and stage, and it died in both: the green dragon and his rider, the red dragon, the bridge lord, the two blood lords, the fish wife and her guards, both Whale Kings, the Black Mage and his skeletons, the Necronomicon (from reading the book), the Executioner, the shrine boss, both pairs of castle robots and knights, the blood pool in the castle, the hellbat, and the Queen's first stage. Of the blood pool in the depths the fight and its knights matched, but the end was not followed in both. The blows were made by a test, so no boss has been fought by hand. The dragon was also fought by three, alike in all three games. Bosses have more health with more players (`BossHealthPerPlayer`, 0.6 each) |
 | Bosses, not tried | the Queen's change into Sipeha, both endings, the demon spider awake (it died in both games, but never fought), the iron and berserk lizards, and the rusted robot |
 | Bosses, decided in each game apart | the Queen's grab and the levers in her arena, and the Whale King's breakable legs and horn |
 | Finishing a boss left on its knees | each player does it in their own game, and gets the reward and the record in their own save |
 | Boss-type attacks (fire puddles, ground attacks, fireballs) | six kinds set off by a test all appeared for player 2 |
 | Enemies a boss summons | one summoned by a test appeared for player 2; an enemy missing in one game is made again |
-| Resting together | one player rests at a checkpoint and the enemies return for everyone (about 410 in both games, spread over frames so that nothing stutters). Refused while a teammate fights |
+| Resting together | one player rests at a checkpoint and the enemies return for everyone (about 410 in both games, spread over frames so that nothing stutters). Refused while a teammate fights. With three players: host and player 3 each rested, all 415 enemies returned in all three games; refused in all when somebody fought |
 | Menus and pickups do not pause the game while playing together | by design, not checked by hand |
 | A co-op save apart from your own | made from your save the first time, then continued. Your own save is only written up to the moment you switch, and is the current one again at the title screen or with *Return to your own save*. Tested with dummy saves |
 | Menu (F9): host, join, invite, choose the save, leave | seen in screenshots, used with real key presses. Gamepad buttons and pasting an invitation are not tried |
@@ -39,11 +40,13 @@ contains no code or files of one.
 | Scenes | the skull ritual, begun by player 2, played for both, and each could skip it. The two scenes with Sipeha use the same path and are not tried. Only for players who are there too. Nobody watching a scene is attacked |
 | Going to a teammate far away (Ctrl+F8) | loads the part of the map they are in first, and waits up to a minute for it. Tested between two areas |
 
-Not tested: two real PCs, a real internet connection, more than two copies of the game.
+Not tested: two real PCs, a real internet connection, four players.
 
 ## Try it
 
 Run no other co-op mod at the same time. QDParty switches itself off if it finds QDCoop loaded.
+
+To play, take the [release](https://github.com/acdlbs/QueensDomainCoop-Mod/releases/latest). To try your own build:
 
 1. Build it, and copy `build/main.dll` to `ue4ss/Mods/QDParty/dlls/main.dll`. Add an empty `enabled.txt` in `QDParty`.
 2. Load your save and press **F9** for the menu. *Host a game*, then *Invite a Steam friend*, or *Copy an invitation to
@@ -51,7 +54,7 @@ Run no other co-op mod at the same time. QDParty switches itself off if it finds
 3. Keys without the menu: **Ctrl+F5** hosts, **Ctrl+F6** joins, **Ctrl+F7** leaves, **Ctrl+F8** goes to a teammate.
 
 Without Steam: copy `qdparty.example.ini` to `QDParty/qdparty.ini` and fill in the host's `Address` and `Key`. The host
-needs UDP port 27800 reachable, and finds the key in the UE4SS console and in `qdparty.log`. That traffic is not
+needs UDP port 27800 reachable, and finds the key in `qdparty.log`. That traffic is not
 encrypted, so play with friends, not strangers. An invitation holds the key to your session: send it only to who may join.
 
 All players need the same version of QDParty.
@@ -60,6 +63,7 @@ All players need the same version of QDParty.
 
 Visual Studio 2022 with C++, and Python 3.
 
+- `package.ps1` makes the zip for players, with UE4SS inside. It only takes UE4SS's official zip.
 - `test.bat` builds and runs the core tests. No game needed.
 - `build.bat` builds the mod. It links against your installed `UE4SS.dll`, so UE4SS itself (and Rust) need not be
   built. `QDP_DEPS` must hold `RE-UE4SS` (tag v4.0.0, with the `deps/first/Unreal` submodule, which needs a GitHub
