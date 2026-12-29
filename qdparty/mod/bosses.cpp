@@ -268,7 +268,7 @@ void Rules::start(bool host) {
         die(STR("Kill"), FNAME_Add), reward(STR("AddXP"), FNAME_Add), even(STR("EqualizeHP"), FNAME_Add),
         fight(STR("StartFight"), FNAME_Add), bridge(STR("BndEvt__JosamiLord_Spawner_BridgeCenterTrigger_K2Node_ComponentBoundEvent_0_ActorBeginOverlapSignature__DelegateSignature"), FNAME_Add),
         book(STR("CustomEvent_0"), FNAME_Add), shield(STR("SpecialShieldBreak"), FNAME_Add), affect(STR("ApplyStatusEffectsFromDamageTick"), FNAME_Add),
-        scene(STR("BeginCutscene"), FNAME_Add), counted(STR("Enemy Took Hit"), FNAME_Add);
+        scene(STR("BeginCutscene"), FNAME_Add), counted(STR("Enemy Took Hit"), FNAME_Add), act(STR("RunAction_BP"), FNAME_Add);
     Hook::RegisterProcessLocalScriptFunctionPreCallback([](auto&, UObject* self, FFrame& frame, void*) {
         Rules* r = active;
         UFunction* f = frame.Node();
@@ -281,6 +281,7 @@ void Rules::start(bool host) {
             if (!r->resting && by && by->GetClassPrivate()->GetName().find(STR("Checkpoint")) != StringType::npos) { r->restAsked = true; ++r->restsHeld; frame.Code() = nothing; }
             return;
         }
+        if (name == act) { if (r->hosting && r->onAction) r->onAction(self); return; }
         if (name == counted) { if (Enemies::telling) frame.Code() = nothing; return; } // charges the local player's weapon
         if (name == affect) {
             UObject* me = r->player.Get();
@@ -395,7 +396,7 @@ void Rules::start(bool host) {
                     if (*valid) { flags |= Hurt::Blockable; off = *reinterpret_cast<const Vec3*>(from) - toVec(striker->K2_GetActorLocation()); }
                     if (amount > 0) r->onStrike(self, applier, std::min(amount, 100'000.f), flags, off);
                 } }
-            else if (self == me && enemy && !part && r->followsHost && r->followsHost(enemy)) { ++r->hitsLeftToHost; frame.Code() = nothing; }
+            else if (self == me && enemy && !part && r->followsHost && r->followsHost(enemy) && !(flag(me, STR("Grabbed")) && flag(enemy, STR("DoinAOrb")))) { ++r->hitsLeftToHost; frame.Code() = nothing; } // while her orb holds this player, the Queen hurts them here
             return;
         }
         if (name == lose) {

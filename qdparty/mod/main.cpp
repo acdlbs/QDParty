@@ -1,5 +1,6 @@
 // QDParty: co-op for Queen's Domain, as a UE4SS C++ mod.
 #include "game.hpp"
+#include "beams.hpp"
 #include "bosses.hpp"
 #include "party.hpp"
 #include "saves.hpp"
@@ -140,6 +141,8 @@ class QDParty final : public CppUserModBase {
     qdp::Shots shots;
     qdp::World world;
     qdp::Hazards hazards;
+    qdp::Beams beams;
+    std::vector<qdp::Vec3> around; // host: where everybody is
     qdp::Rules rules;
     float bossHealth = 0.6f;
     // The menu
@@ -216,6 +219,7 @@ public:
         session.onJoin = [this](int p, const std::string& n) {
             log(n + " is player " + std::to_string(p + 1));
             enemies.stagesAgain();
+            beams.again();
             if (shown == qdp::Session::State::Hosting) for (const auto& c : world.history()) session.send(c.encode(), true, p);
         };
         session.onLeave = [this](int p) { log("player " + std::to_string(p + 1) + " left"); forget(p); };
@@ -237,6 +241,7 @@ public:
             if (me) session.send(qdp::Scene{me->level, kind}.encode(), true);
         };
         rules.onEffects = [this](RC::Unreal::UObject* body, const std::vector<qdp::Effect>& e, RC::Unreal::UObject* by) { targeting.affect(body, e, by); };
+        rules.onAction = [this](RC::Unreal::UObject* a) { beams.acting(a); };
         rules.onStrike = [this](RC::Unreal::UObject* body, RC::Unreal::UObject* by, float amount, uint8_t flags, qdp::Vec3 from) { targeting.strike(body, by, amount, flags, from); };
         rules.stillFought = [this](qdp::Vec3 boss) {
             const double now = seconds();
@@ -331,6 +336,7 @@ private:
                 targeting.stop();
                 shots.stop();
                 hazards.stop();
+                beams.stop();
                 rules.stop();
                 blows.clear();
                 world.stop();
@@ -374,7 +380,8 @@ private:
         }
         if (me && shown == S::Hosting && qdp::due(nextEnemies, now, 1.0 / 30)) { // those that move near a player; every second time all of them
             everyEnemy = !everyEnemy;
-            std::vector<qdp::Vec3> players{me->pos};
+            around = {me->pos};
+            auto& players = around;
             for (auto& t : team) { qdp::Interpolator::Sample s; if (t.level == me->level && now - t.heard < 5 && t.motion.sample(t.clock.show(now), s)) players.push_back(s.pos); }
             if (const auto dead = enemies.deaths(me->level); !dead.enemies.empty()) session.send(dead.encode(), true);
             if (everyEnemy) hostEnemies = 0;
@@ -387,6 +394,10 @@ private:
             for (const auto& s : r.began) { session.send(s.encode(), true); if (Settings::testing()) log("test: hazard " + s.cls + " with " + std::to_string(s.props.size()) + " settings"); }
             for (const auto& s : r.states) session.send(s.encode(), false);
             for (const auto& s : r.ended) session.send(s.encode(), true);
+            const auto b = beams.report(now, around, enemies);
+            for (const auto& s : b.began) { session.send(s.encode(), true); if (Settings::testing()) log("test: beam " + std::to_string(s.id) + " " + s.part + " " + s.asset + " of " + enemies.describe(s.enemy)); }
+            for (const auto& s : b.states) session.send(s.encode(), false);
+            for (const auto& s : b.ended) session.send(s.encode(), true);
         }
         if (me && shown == S::Hosting && qdp::due(nextAnims, now, 1.0 / 30)) for (const auto& a : enemies.animations(now)) {
             session.send(a.encode(), true);
@@ -430,6 +441,7 @@ private:
             enemies.follow(now, me->level, me->pos);
             landBlows(me->pos, now);
             hazards.follow(game, now, enemies.showing(), me->level, enemies);
+            beams.follow(enemies.showing(), game.pawn(now), enemies);
             shots.trace = Settings::testing();
             shots.follow(game, now, enemies.showing(), me->level, enemies);
             if (enemies.kills != killsShown) { killsShown = enemies.kills; log("an enemy died in the host's game: " + enemies.describe(enemies.lastKill)); }
@@ -460,7 +472,7 @@ private:
             if (t0.testWake && !testWoken && now - describedAt > 4) { testWoken = true; log("test: walked into the reach of " + enemies.wakeNearest(me->pos)); }
             { // TestTrials=8 summon,14 lose: seconds after the start, and what
                 static std::vector<std::pair<double, std::string>> trials = [] { std::vector<std::pair<double, std::string>> v; std::stringstream in(t0.testTrials); for (std::string p; std::getline(in, p, ',');) v.push_back({std::atof(p.c_str()), p.substr(p.find(' ') + 1)}); return v; }();
-                if (!trials.empty() && now - describedAt > trials.front().first) { const auto what = trials.front().second; trials.erase(trials.begin()); if (what == "regroup") { lastHurt = -1e9; regroup(now); } else if (what == "title") { log("test: to the title screen, slot " + std::to_string(saves.slot(game, now))); game.openLevel(now, "title_screen"); } else log("test: " + enemies.trial(what, game.pawn(now), me->pos)); }
+                if (!trials.empty() && now - describedAt > trials.front().first) { const auto what = trials.front().second; trials.erase(trials.begin()); if (what == "regroup") { lastHurt = -1e9; regroup(now); } else if (what == "title") { log("test: to the title screen, slot " + std::to_string(saves.slot(game, now))); game.openLevel(now, "title_screen"); } else if (what == "beams") log("test: beams: " + beams.status()); else log("test: " + enemies.trial(what, game.pawn(now), me->pos)); }
             }
             if (t0.testStall > 0) {
                 if (stallAt == 0) stallAt = now + t0.testStall;
@@ -501,7 +513,7 @@ private:
             else line += "; enemies from the host " + std::to_string(e.fromHost) + ", matched " + std::to_string(e.matched) + " (not loaded here " + std::to_string(e.unplaced) + "), off by " + std::to_string(int(e.gap)) + " cm (when first matched " + std::to_string(int(e.firstGap)) + "), animations " + std::to_string(enemies.animsPlayed) + " played " + std::to_string(enemies.animsFailed) + " failed, ghosts " + std::to_string(enemies.ghosts) + ", my health " + std::to_string(me ? int(me->health) : 0) + ", damage taken from the host " + std::to_string(int(hurtTaken));
             line += std::format("; hurt by this game {:.0f}, deaths held back {}, hud drawn {}", localLoss, mortality.held, hud.drawn);
             line += std::format("; shots {}, failed {}, own ones removed {}", shots.count, shots.failed, shots.removed);
-            line += std::format("; hazards {}, failed {}, own ones removed {}; enemies made {}, hidden {}, brought back {}, own summons removed {}; toughness {:.1f}, softened {}, hits left to players {}, to the host {}, rests held {}, boss resets held {}, rewards {}, lost {}, staggers {}, effects sent {}, added {}, boss ends left to the host {}, fights begun by others {}, items shared {} (had {}, unread {}, not here yet {})", hazards.count, hazards.failed, hazards.removed, enemies.made, enemies.hiddenNow, enemies.returned, enemies.removed, rules.toughness, rules.softened, rules.hitsLeftToPlayers, rules.hitsLeftToHost, rules.restsHeld, rules.resetsHeld, rules.rewards, rules.rewardsLost, enemies.staggers, rules.effectsSent, rules.effectsAdded, rules.killsHeld, enemies.begunHere, world.items, world.owned, world.unread, world.later());
+            line += std::format("; beams {}, failed {}; hazards {}, failed {}, own ones removed {}; enemies made {}, hidden {}, brought back {}, own summons removed {}; toughness {:.1f}, softened {}, hits left to players {}, to the host {}, rests held {}, boss resets held {}, rewards {}, lost {}, staggers {}, effects sent {}, added {}, boss ends left to the host {}, fights begun by others {}, items shared {} (had {}, unread {}, not here yet {})", beams.count, beams.failed, hazards.count, hazards.failed, hazards.removed, enemies.made, enemies.hiddenNow, enemies.returned, enemies.removed, rules.toughness, rules.softened, rules.hitsLeftToPlayers, rules.hitsLeftToHost, rules.restsHeld, rules.resetsHeld, rules.rewards, rules.rewardsLost, enemies.staggers, rules.effectsSent, rules.effectsAdded, rules.killsHeld, enemies.begunHere, world.items, world.owned, world.unread, world.later());
             line += std::format("; mod {:.2f} ms a frame, longest {:.1f}; {:.0f} frames a second, longest frame {:.0f} ms", frames ? spent / frames * 1000 : 0, longest * 1000, frames / std::max(0.001, now - countedFrom), longestFrame * 1000);
             spent = longest = longestFrame = 0; frames = 0; countedFrom = now;
             log(line);
@@ -889,6 +901,9 @@ private:
         if (from == 0 && shown == qdp::Session::State::Joined) {
             if (type == qdp::Msg::HazardSpawn) { if (const auto s = qdp::HazardSpawn::decode(r)) hazards.receive(*s); return; }
             if (type == qdp::Msg::HazardStates) { if (const auto s = qdp::HazardStates::decode(r)) hazards.receive(*s); return; }
+            if (type == qdp::Msg::BeamBegin) { if (const auto s = qdp::BeamBegin::decode(r)) beams.receive(*s); return; }
+            if (type == qdp::Msg::BeamStates) { if (const auto s = qdp::BeamStates::decode(r)) beams.receive(*s); return; }
+            if (type == qdp::Msg::BeamEnd) { if (const auto s = qdp::BeamEnd::decode(r)) beams.receive(*s); return; }
             if (type == qdp::Msg::HazardEnd) { if (const auto s = qdp::HazardEnd::decode(r)) hazards.receive(*s); return; }
             if (type == qdp::Msg::Summon) { if (const auto s = qdp::Summon::decode(r)) enemies.receive(*s, seconds()); return; }
         }

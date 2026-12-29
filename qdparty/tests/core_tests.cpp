@@ -100,6 +100,15 @@ int main() {
         for (float v : {12.5f, 0.f, -5.f, 1e9f, float(NAN), float(INFINITY)}) { auto d = Hurt{v}.encode(); Reader r(d); r.num<uint8_t>(); CHECK(Hurt::decode(r).has_value() == (v == 12.5f));
             auto e = EnemyHit{9, v}.encode(); Reader q(e); q.num<uint8_t>(); CHECK(EnemyHit::decode(q).has_value() == (v == 12.5f)); e = EnemyHit{9, 1, v}.encode(); Reader s(e); s.num<uint8_t>(); const auto h = EnemyHit::decode(s); CHECK(h.has_value() == (v == 12.5f || v == 0)); if (h) CHECK(h->stagger == v); }
     }
+    { // beams
+        BeamLook l; l.pos = {1, 2, 3}; l.has = BeamLook::Start | BeamLook::End; l.start = {10, 0, 0}; l.end = {100, 0, 0}; l.rot = {0, 170, 0};
+        BeamBegin b{1.5, 7, 9, "CurrentLaser", "/Game/FX/Beam.Beam", l}; auto d = b.encode(); Reader r(d); r.num<uint8_t>(); const auto o = BeamBegin::decode(r); CHECK(o && o->look == l && o->part == "CurrentLaser" && o->enemy == 9);
+        for (size_t i = 1; i < d.size(); ++i) { Reader q(std::span(d).first(i)); q.num<uint8_t>(); CHECK(!BeamBegin::decode(q)); }
+        for (const char* bad : {"/Engine/X.X", "C:/x", "/Game/../x"}) { b.asset = bad; d = b.encode(); Reader q(d); q.num<uint8_t>(); CHECK(!BeamBegin::decode(q)); }
+        BeamLook all = l; all.has = BeamLook::All; BeamStates s; s.sent = 2; for (uint32_t i = 0; i < BeamStates::kMax; ++i) s.beams.push_back({i, all}); d = s.encode(); CHECK(d.size() <= kMaxPayload); Reader q(d); q.num<uint8_t>(); const auto t = BeamStates::decode(q); CHECK(t && t->beams.size() == BeamStates::kMax && t->beams[3].look == all);
+        s.beams[0].look.end.x = NAN; d = s.encode(); Reader u(d); u.num<uint8_t>(); CHECK(!BeamStates::decode(u));
+        BeamPath p; p.push(1, l); BeamLook m = l; m.end = {200, 0, 0}; m.rot = {0, -170, 0}; p.push(3, m); m.end = {500, 0, 0}; p.push(2, m); const auto v = p.at(1.5); CHECK(v && v->end.x == 300 && std::abs(v->rot.y - 180) < .01f && v->start.x == 10); CHECK(p.at(0)->end.x == 100 && p.at(9)->end.x == 200);
+    }
     { // animations
         EnemyAnim a{1.5, 7, "/Game/Enemies/Mossy/Attack_Montage.Attack_Montage", 0.2f, 1.f}; auto d = a.encode(); Reader r(d); r.num<uint8_t>(); auto o = EnemyAnim::decode(r);
         CHECK(o && o->montage == a.montage && o->sent == 1.5); CHECK(!EnemyAnim::allowed("/Game/UI/Menu.Menu")); CHECK(EnemyAnim::allowed(""));

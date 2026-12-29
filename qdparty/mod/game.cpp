@@ -1,6 +1,7 @@
 #include "game.hpp"
 #include "reflect.hpp"
 #include <DynamicOutput/DynamicOutput.hpp>
+#include <Unreal/FMemory.hpp>
 #include <Unreal/FProperty.hpp>
 #include <Unreal/Hooks/Hooks.hpp>
 #include <Unreal/NameTypes.hpp>
@@ -10,6 +11,7 @@
 #include <Unreal/World.hpp>
 #include <Unreal/FFrame.hpp>
 #include <Unreal/Property/FStructProperty.hpp>
+#include <Unreal/Property/FBoolProperty.hpp>
 #include <algorithm>
 #include <chrono>
 #include <format>
@@ -284,7 +286,7 @@ std::optional<LocalPlayer> Game::localPlayer(double now) {
     if (velocity.run()) { const auto v = velocity.get<F3>(STR("ReturnValue")); s.vel = {v.x, v.y, v.z}; }
     if (const auto* at = p->GetValuePtrByPropertyNameInChain<float>(STR("LastAttackTime"))) s.lastAttack = *at;
     Call falling(objectProperty(p, STR("CharacterMovement")), STR("IsFalling"));
-    s.watching = objectProperty(p, STR("CurrentCutsceneManager")) != nullptr;
+    s.watching = objectProperty(p, STR("CurrentCutsceneManager")) != nullptr || flag(p, STR("Grabbed")); // the Queen's orb: a scene of its own
     if (falling.run()) s.falling = falling.get<bool>(STR("ReturnValue"));
     if (UWorld* w = p->GetWorld()) {
         uint32_t h = 2166136261u; // FNV-1a
@@ -1197,6 +1199,8 @@ void Targeting::see(UObject* enemy, Choice& c, UObject* body, float distance) {
 UObject* Targeting::targetFor(UObject* asking, bool& shot) {
     UObject* enemy = enemyBehind(asking, shot);
     const auto c = choices.find(enemy);
+    // The Queen holds this game's player, whomever she was after; also in the moment she lets go.
+    if (enemy && enemy->GetPropertyByNameInChain(STR("DoinAOrb")) && (flag(enemy, STR("DoinAOrb")) || flag(hostPawn.Get(), STR("Grabbed")))) return nullptr;
     if (!enemy || c == choices.end() || c->second.player <= 0 || c->second.enemy.Get() != enemy) return nullptr;
     return bodies[static_cast<size_t>(c->second.player)].Get();
 }
@@ -1426,6 +1430,23 @@ void Shots::receive(const ShotSpawn& s) { if (copies.size() < 300) { auto& c = c
 void Shots::receive(const ShotStates& b) { for (const auto& s : b.shots) if (const auto c = copies.find(s.id); c != copies.end()) c->second.motion.push({b.sent, s.pos, s.vel, 0}); }
 void Shots::receive(const ShotEnd& e) { if (const auto c = copies.find(e.id); c != copies.end()) c->second.end = e.sent; }
 
+// The Queen's orb tells her when it has caught this player. In the host's game she arranges that when she throws it;
+// here the orb was made for her, so it has to be done for her too.
+static void tellWhenCaught(UObject* orb, UObject* thrower) {
+    static const FName caught(STR("OrbProjectileHitPlayer"), FNAME_Add);
+    struct Listener { FWeakObjectPtr who; FName what; };
+    struct List { Listener* data; int32 num, max; };
+    static_assert(sizeof(Listener) == 16);
+    FProperty* p = orb->GetPropertyByNameInChain(STR("GrabbedPlayer"));
+    if (!p || p->GetSize() != sizeof(List) || !thrower || !thrower->GetFunctionByNameInChain(STR("OrbProjectileHitPlayer"))) return;
+    auto& list = *p->ContainerPtrToValuePtr<List>(orb);
+    if (list.data || list.num) return;
+    auto* one = static_cast<Listener*>(FMemory::Malloc(sizeof(Listener))); // the game frees it with the orb
+    if (!one) return;
+    new (one) Listener{FWeakObjectPtr(thrower), caught};
+    list = {one, 1, 1};
+}
+
 void Shots::follow(Game& game, double now, double show, uint32_t level, Enemies& enemies) {
     // What this game's own copy of a synced enemy fires on its own would be a second shot.
     for (auto& w : begun) if (UObject* o = w.Get()) { bool shot = false; if (enemies.idOf(enemyBehind(o, shot))) { static_cast<AActor*>(o)->K2_DestroyActor(); ++removed; } }
@@ -1452,6 +1473,7 @@ void Shots::follow(Game& game, double now, double show, uint32_t level, Enemies&
                     Call(statics, STR("FinishSpawningActor")).set(STR("Actor"), a).set(STR("SpawnTransform"), at).run();
                     Call(objectProperty(a, STR("ProjectileMovement")), STR("SetComponentTickEnabled")).set(STR("bEnabled"), false).run();
                     if (float* d = shotDamage(a)) *d = c.spawn.damage;
+                    tellWhenCaught(a, enemies.synced(c.spawn.enemy));
                     c.actor = FWeakObjectPtr(a); ++count;
                 }
                 making = false;
@@ -1472,11 +1494,16 @@ void Shots::follow(Game& game, double now, double show, uint32_t level, Enemies&
             FHitResult hit{};
             const Vec3 way = s.vel.length() > 1 ? s.vel : c.spawn.vel;
             a->K2_SetActorLocationAndRotation(toUnreal(s.pos), along(way), false, hit, true);
-            if (over) {
+            if (over && a->GetPropertyByNameInChain(STR("GrabbedPlayer")) && a->GetFunctionByNameInChain(STR("Explode"))) {
+                // An orb that hunts a player and bursts. It burst there; left to itself it would now hunt this one.
+                Call(a, STR("Explode")).run();
+                c.released = now;
+            } else if (over) {
                 // The host's hit a wall, or another player. Fly on: here it meets that wall itself, or, if it was
                 // this player and they were out of its way, goes past.
                 if (UObject* m = objectProperty(a, STR("ProjectileMovement"))) {
                     if (auto* v = m->GetValuePtrByPropertyNameInChain<F3>(STR("Velocity"))) *v = {way.x, way.y, way.z};
+                    if (auto* p = m->GetPropertyByNameInChain(STR("bIsHomingProjectile")); p && p->GetClass().GetName() == STR("BoolProperty")) static_cast<FBoolProperty*>(p)->SetPropertyValueInContainer(m, false); // it had its chance
                     Call(m, STR("SetComponentTickEnabled")).set(STR("bEnabled"), true).run();
                 }
                 c.released = now;

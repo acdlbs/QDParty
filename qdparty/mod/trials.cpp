@@ -137,6 +137,33 @@ std::string tryOut(const std::string& all, AActor* me, Vec3 at) {
         body->ProcessEvent(apply, b.data());
         return "hit a teammate's body with " + plain(make->GetName());
     }
+    if (what == "call") { // <class> <function>: on the nearest one
+        const auto cut = arg.find(' '); const std::string cls = arg.substr(0, cut), fn = cut == std::string::npos ? "" : arg.substr(cut + 1);
+        UObject* o = closest(StringType(cls.begin(), cls.end()).c_str(), at, [](UObject* x) { return !flag(x, STR("bDead")); });
+        return (o && Call(o, StringType(fn.begin(), fn.end()).c_str()).run() ? "called" : "could not call") + tail;
+    }
+    if (what == "attack") { // <class> <number>: one of its attacks, now
+        const auto cut = arg.find(' '); const int32 n = cut == std::string::npos ? 0 : std::atoi(arg.c_str() + cut);
+        UObject* o = closest(StringType(arg.begin(), arg.begin() + static_cast<ptrdiff_t>(std::min(cut, arg.size()))).c_str(), at, [](UObject* x) { return !flag(x, STR("bDead")); });
+        if (auto* v = o ? o->GetValuePtrByPropertyNameInChain<int32>(STR("SelectedAttackConfig")) : nullptr) *v = n;
+        return (o && Call(o, STR("AttemptAttack")).set(STR("AutoChosenAttack"), n).run() ? "attacks:" : "could not attack:") + tail;
+    }
+    if (what == "state") { // of this player and the nearest Queen or Whale King
+        const auto* h = me->GetValuePtrByPropertyNameInChain<float>(STR("Health"));
+        std::string s = "state: health " + std::to_string(int(h ? *h : -1)) + (flag(me, STR("Grabbed")) ? ", grabbed" : "") + (flag(me, STR("KnockedDown")) ? ", on the ground" : "") + " at " + where(at);
+        for (const auto* cls : {STR("Queen_BP_C"), STR("Whaleking_Boss_BP_C")}) if (UObject* o = closest(cls, at, [](UObject*) { return true; })) {
+            s += "; " + plain(o->GetClassPrivate()->GetName()) + (flag(o, STR("DoinAOrb")) ? " holds someone" : "") + (flag(o, STR("HornBroken")) ? " has no horn" : "") + (flag(o, STR("CurrentStaggerIsKnockdown")) ? " is brought down" : "");
+            for (const auto* n : {STR("CurrentLegHealth"), STR("CurrentHornHealth")}) if (const auto* v = o->GetValuePtrByPropertyNameInChain<float>(n)) s += " " + plain(n) + " " + std::to_string(int(*v));
+        }
+        return s;
+    }
+    if (what == "break") { // blows of 60 on the Whale King's legs or horn, as its own function for hits counts them
+        UObject* o = closest(STR("Whaleking_Boss_BP_C"), at, [](UObject* x) { return !flag(x, STR("bDead")); });
+        auto* v = o ? o->GetValuePtrByPropertyNameInChain<float>(arg == "horn" ? STR("CurrentHornHealth") : STR("CurrentLegHealth")) : nullptr;
+        if (!v) return "nothing to break";
+        *v -= 60;
+        return std::string(Call(o, STR("DamageHP")).set(STR("ReceivedHPDamage"), 5.f).run() ? "struck its " : "could not strike its ") + arg;
+    }
     if (what == "armour") {
         Call c(me, STR("Get Defense Damage Mult"));
         return c.run() ? "own armour lets through " + std::to_string(c.get<float>(STR("ReturnValue"))) : "no armour";

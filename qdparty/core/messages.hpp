@@ -2,6 +2,7 @@
 #pragma once
 #include <deque>
 #include <array>
+#include "motion.hpp"
 #include "wire.hpp"
 #include <algorithm>
 #include <optional>
@@ -10,7 +11,7 @@ namespace qdp {
 constexpr float kWorldLimit = 4'000'000.f; // 40 km: anything further is a bad packet
 inline bool sane(Vec3 v) { return std::abs(v.x) < kWorldLimit && std::abs(v.y) < kWorldLimit && std::abs(v.z) < kWorldLimit; }
 
-enum class Msg : uint8_t { PlayerState = 1, ShotSpawn, ShotStates, ShotEnd, Enemies, Hurt, EnemyHit, EnemyAnim, WorldChange, HazardSpawn, HazardStates, HazardEnd, Summon, Rest, Wake, Stage, Scene };
+enum class Msg : uint8_t { PlayerState = 1, ShotSpawn, ShotStates, ShotEnd, Enemies, Hurt, EnemyHit, EnemyAnim, WorldChange, HazardSpawn, HazardStates, HazardEnd, Summon, Rest, Wake, Stage, Scene, BeamBegin, BeamStates, BeamEnd };
 
 // What a hit does besides its damage. Every one is something the game does to its own player.
 struct Effect {
@@ -287,6 +288,95 @@ struct HazardEnd {
     uint32_t id = 0;
     Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::HazardEnd)); w.num(sent); w.num(id); return w.out; }
     static std::optional<HazardEnd> decode(Reader& r) { HazardEnd e; e.sent = r.num<double>(); e.id = r.num<uint32_t>(); if (!r.done()) return std::nullopt; return e; }
+};
+// What an enemy's beam looks like: where it is, and the values the enemy sets on it.
+struct BeamLook {
+    enum Has : uint8_t { Start = 1, End = 2, Length = 4, Fade = 8, Height = 16, All = 31 };
+    Vec3 pos, rot, scale{1, 1, 1};
+    uint8_t has = 0;
+    Vec3 start, end;
+    float length = 0, fade = 0, height = 0;
+    bool operator==(const BeamLook& o) const { auto same = [](Vec3 a, Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; }; return same(pos, o.pos) && same(rot, o.rot) && same(scale, o.scale) && has == o.has && same(start, o.start) && same(end, o.end) && length == o.length && fade == o.fade && height == o.height; }
+    void write(Writer& w) const {
+        w.vec(pos); w.vec(rot); w.vec(scale); w.num(has);
+        if (has & Start) w.vec(start);
+        if (has & End) w.vec(end);
+        if (has & Length) w.num(length);
+        if (has & Fade) w.num(fade);
+        if (has & Height) w.num(height);
+    }
+    bool read(Reader& r) {
+        pos = r.vec(); rot = r.vec(); scale = r.vec(); has = r.num<uint8_t>();
+        if (!r.ok || has > All) return false;
+        if (has & Start) start = r.vec();
+        if (has & End) end = r.vec();
+        if (has & Length) length = r.num<float>();
+        if (has & Fade) fade = r.num<float>();
+        if (has & Height) height = r.num<float>();
+        return r.ok && sane(pos) && sane(rot) && sane(start) && sane(end) && scale.length() < 1000 && std::abs(length) < 1e7f && std::abs(fade) < 1e6f && std::abs(height) < 1e6f;
+    }
+};
+struct BeamBegin {
+    double sent = 0;
+    uint32_t id = 0, enemy = 0;
+    std::string part;  // what the enemy calls it
+    std::string asset; // the effect; empty for a part of the enemy that is there all the time and only shows now
+    BeamLook look;
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::BeamBegin)); w.num(sent); w.num(id); w.num(enemy); w.str(part, 60); w.str(asset, 200); look.write(w); return w.out; }
+    static std::optional<BeamBegin> decode(Reader& r) {
+        BeamBegin b; b.sent = r.num<double>(); b.id = r.num<uint32_t>(); b.enemy = r.num<uint32_t>(); b.part = r.str(60); b.asset = r.str(200);
+        if (!b.look.read(r) || !r.done() || !std::isfinite(b.sent) || b.part.empty() || (!b.asset.empty() && (!b.asset.starts_with("/Game/") || b.asset.find("..") != std::string::npos))) return std::nullopt;
+        return b;
+    }
+};
+struct BeamStates {
+    struct Beam { uint32_t id = 0; BeamLook look; };
+    static constexpr size_t kMax = 12;
+    double sent = 0;
+    std::vector<Beam> beams;
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::BeamStates)); w.num(sent); w.num(static_cast<uint8_t>(beams.size())); for (const auto& b : beams) { w.num(b.id); b.look.write(w); } return w.out; }
+    static std::optional<BeamStates> decode(Reader& r) {
+        BeamStates s; s.sent = r.num<double>(); const auto n = r.num<uint8_t>(); if (!r.ok || n > kMax || !std::isfinite(s.sent)) return std::nullopt;
+        for (int i = 0; i < n; ++i) { Beam b; b.id = r.num<uint32_t>(); if (!b.look.read(r)) return std::nullopt; s.beams.push_back(b); }
+        if (!r.done()) return std::nullopt;
+        return s;
+    }
+};
+struct BeamEnd {
+    double sent = 0;
+    uint32_t id = 0;
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::BeamEnd)); w.num(sent); w.num(id); return w.out; }
+    static std::optional<BeamEnd> decode(Reader& r) { BeamEnd e; e.sent = r.num<double>(); e.id = r.num<uint32_t>(); if (!r.done()) return std::nullopt; return e; }
+};
+// The looks heard, shown at the moment of the host's game that is on the screen, as smoothly as the enemy itself.
+class BeamPath {
+public:
+    void push(double sent, const BeamLook& l) {
+        auto at = looks.end();
+        while (at != looks.begin() && std::prev(at)->first > sent) --at;
+        if (at != looks.begin() && std::prev(at)->first == sent) return;
+        looks.insert(at, {sent, l});
+        if (looks.size() > 60) looks.erase(looks.begin());
+    }
+    std::optional<BeamLook> at(double t) const {
+        if (looks.empty()) return std::nullopt;
+        size_t i = 0;
+        while (i + 1 < looks.size() && looks[i + 1].first <= t) ++i;
+        BeamLook l = looks[i].second;
+        if (t <= looks[i].first || i + 1 == looks.size()) return l;
+        const auto& [then, n] = looks[i + 1];
+        const float f = static_cast<float>((t - looks[i].first) / (then - looks[i].first));
+        const auto mix = [f](Vec3 a, Vec3 b) { return a + (b - a) * f; };
+        const auto turn = [f](float a, float b) { return a + wrapDegrees(b - a) * f; };
+        l.pos = mix(l.pos, n.pos); l.scale = mix(l.scale, n.scale);
+        l.rot = {turn(l.rot.x, n.rot.x), turn(l.rot.y, n.rot.y), turn(l.rot.z, n.rot.z)};
+        if (l.has & n.has & BeamLook::Start) l.start = mix(l.start, n.start);
+        if (l.has & n.has & BeamLook::End) l.end = mix(l.end, n.end);
+        l.length += (n.length - l.length) * f; l.fade += (n.fade - l.fade) * f; l.height += (n.height - l.height) * f;
+        return l;
+    }
+private:
+    std::vector<std::pair<double, BeamLook>> looks;
 };
 
 // An enemy that no spawner made, such as a skeleton a boss calls up. After this it is in the EnemyBatch like the rest.
