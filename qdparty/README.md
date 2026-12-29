@@ -3,7 +3,7 @@
 Our own co-op mod for Queen's Domain: a UE4SS 4.0.0 C++ mod, written from scratch. It needs no other co-op mod and
 contains no code or files of one.
 
-## Status: 0.7.0, playable by design, not yet played by two people
+## Status: 0.8.0, playable by design, not yet played by two people
 
 | | |
 |---|---|
@@ -12,7 +12,7 @@ contains no code or files of one.
 | Packet loss, reordering, junk packets, wrong key, full session, different game version | covered by the core tests |
 | Enemies fight every player | with player 2 beside enemies and the host 30 m away: 7 attacks and 106 damage to player 2, none to the host. There is no fair comparison run yet: with targeting off the mod makes no body and counts no attacks, so that run could only show zero. Melee enemies only so far |
 | Damage from the host's enemies reaches the joined player | the amounts match in both logs; a dead teammate is left alone |
-| A joined player hurts and kills the host's enemies | health falls alike in both games and the enemy dies in both. The hits were made by a test calling the game's damage function, not by swinging a weapon. Kill rewards are meant to go to everyone: not checked |
+| A joined player hurts and kills the host's enemies | health falls alike in both games and the enemy dies in both. The hits were made by a test calling the game's damage function, not by swinging a weapon. Player 2's hits also count towards staggering an enemy |
 | Enemies are in the same place in both games | compared with the host at the same moment, two copies on one PC, about 80 enemies: within 30 m of a player 99 % of samples within about 10 cm, worst about 40 cm; at any distance 99 % within about 30 cm, worst about 1 m. With 155 ms ping and 3 % loss: 99 % within 25 cm near players, worst 1.8 m. Joined games show the host about 0.1-0.2 s late |
 | Enemy attack animations in joined games | played at the moment they belong to; no failures in the test log, not yet judged by eye |
 | No hitches from the mod | 1-2 ms a frame; longest frame 17 ms at 110-140 frames a second |
@@ -23,7 +23,15 @@ contains no code or files of one.
 | Saves are copied to `QDPartyBackups` when a session starts | tested with a dummy save |
 | Teammates' names, health and prompts on screen; a knight with helmet and axe that walks and swings | seen in screenshots |
 | Enemy shots | 8 arrows from a Mossy Archer flew at player 2, and player 2's copies were within 1 cm of the host's path at the same moment. Whether a shot hits is decided in the game of the player it hits. Arrows hurt player 2; effects such as poison or fire are not passed on yet. Lasers, ground waves and boss attacks are not covered |
-| Bosses, cutscenes, resting together, shared pickups, separate co-op saves, a menu, Steam invites | not started or not tested |
+| Bosses | one boss so far, the dragon and his rider: player 2 started the fight, it woke in both games with its health bar, attacked player 2, the rider jumped off at the right moment, both died in both games, and each player got the reward once. The blows were made by a test. Bosses have more health with more players (`BossHealthPerPlayer`, 0.6 each). Other bosses are not tried; the Whale King's breakable legs and horn count each player's hits apart |
+| Boss-type attacks (fire puddles, ground attacks, fireballs) | six kinds set off by a test all appeared for player 2 |
+| Enemies a boss summons | one summoned by a test appeared for player 2; an enemy missing in one game is made again |
+| Resting together | one player rests at a checkpoint and the enemies return for everyone (about 410 in both games, spread over frames so that nothing stutters). Refused while a teammate fights |
+| Menus and pickups do not pause the game while playing together | by design, not checked by hand |
+| A co-op save apart from your own | made from your save the first time, then continued. Your own save is only written up to the moment you switch, and is the current one again at the title screen or with *Return to your own save*. Tested with dummy saves |
+| Menu (F9): host, join, invite, choose the save, leave | seen in screenshots, used with real key presses. Gamepad buttons and pasting an invitation are not tried |
+| Steam invitations and playing over Steam without opening a port | the mod finds Steam and lists online friends. **No invitation has been sent and no two Steam accounts have connected yet**: only tested against a pretend Steam in the core tests |
+| Cutscenes, shared pickups, poison and fire from the host's enemies | not started |
 
 Not tested: two real PCs, a real internet connection, more than two copies of the game.
 
@@ -32,11 +40,15 @@ Not tested: two real PCs, a real internet connection, more than two copies of th
 Run no other co-op mod at the same time. QDParty switches itself off if it finds QDCoop loaded.
 
 1. Build it, and copy `build/main.dll` to `ue4ss/Mods/QDParty/dlls/main.dll`. Add an empty `enabled.txt` in `QDParty`.
-2. Copy `qdparty.example.ini` to `QDParty/qdparty.ini`. To join, fill in the host's `Address` and `Key`.
-3. In a level: **Ctrl+F5** hosts, **Ctrl+F6** joins, **Ctrl+F7** leaves, **Ctrl+F8** goes to a teammate. The host's key is in the UE4SS console and
-   in `qdparty.log`.
+2. Load your save and press **F9** for the menu. *Host a game*, then *Invite a Steam friend*, or *Copy an invitation to
+   send* and let your friend choose *Join: paste a friend's invitation*.
+3. Keys without the menu: **Ctrl+F5** hosts, **Ctrl+F6** joins, **Ctrl+F7** leaves, **Ctrl+F8** goes to a teammate.
 
-The host needs UDP port 27800 reachable. Traffic is not encrypted, so play with friends, not strangers.
+Without Steam: copy `qdparty.example.ini` to `QDParty/qdparty.ini` and fill in the host's `Address` and `Key`. The host
+needs UDP port 27800 reachable, and finds the key in the UE4SS console and in `qdparty.log`. That traffic is not
+encrypted, so play with friends, not strangers. An invitation holds the key to your session: send it only to who may join.
+
+All players need the same version of QDParty.
 
 ## Build
 
@@ -58,9 +70,7 @@ For tests, `QDPARTY_INI` points a copy of the game at its own settings, which ma
 
 ## Roadmap
 
-1. Play it with two people on two PCs, and fix what that shows.
-2. Bosses: do they start, fight and end for everyone? Their lasers, ground waves and arena effects.
-3. Rests and checkpoints together, so that enemies come back for everyone at once.
-4. A co-op save kept apart from solo saves.
-5. Poison, fire and other effects from the host's enemies; enemies stronger with more players.
-6. A menu instead of an ini file, and Steam invites instead of addresses.
+1. Play it with two people on two PCs over Steam, and fix what that shows.
+2. Try the other bosses, one by one.
+3. Poison, fire and other effects from the host's enemies.
+4. Cutscenes and shared pickups.

@@ -1,6 +1,9 @@
 // QDParty: co-op for Queen's Domain, as a UE4SS C++ mod.
 #include "game.hpp"
+#include "bosses.hpp"
 #include "party.hpp"
+#include "saves.hpp"
+#include "steam.hpp"
 #include "../core/messages.hpp"
 #include "../core/motion.hpp"
 #include "../core/udp.hpp"
@@ -12,6 +15,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 
 using namespace RC;
 using namespace RC::Unreal;
@@ -27,6 +31,13 @@ struct Settings {
     bool testWorld = false;
     bool testRegroup = false;
     float testBeside = 250, testHealth = 0, testRescue = 0;
+    std::string testHazard, testRest;
+    bool testWake = false;
+    std::string testTrials;
+    int testSlot = -1;
+    std::string save = "continue", testMenu;
+    bool steam = true;
+    float bossHealth = 0.6f; // how much more a boss takes to beat for every further player
     float testStep = 0, testLag = 0, testJitter = 0, testLoss = 0;
     int testHits = 0;
     bool testKill = false, testVisit = false, testNoTargets = false;
@@ -55,6 +66,15 @@ struct Settings {
             if (k == "Address") s.address = v;
             if (k == "Key") s.key = v;
             if (k == "AutoStart") s.autoStart = v; // host or join: for tests
+            if (k == "BossHealthPerPlayer") s.bossHealth = std::clamp(static_cast<float>(std::atof(v.c_str())), 0.f, 2.f);
+            if (k == "TestHazard") s.testHazard = v; // class to make beside the teammate
+            if (k == "Save") s.save = v;             // continue, fresh or same
+            if (k == "Steam") s.steam = v != "0";
+            if (k == "TestSlot") s.testSlot = std::atoi(v.c_str());
+            if (k == "TestMenu") s.testMenu = v;     // keys to press, one every second
+            if (k == "TestTrials") s.testTrials = v;
+            if (k == "TestWake") s.testWake = v == "1";
+            if (k == "TestRest") s.testRest = v;     // seconds after the start to rest
             if (k == "TestHits") s.testHits = std::atoi(v.c_str());
             if (k == "TestKill") s.testKill = v == "1";
             if (k == "TestNoTargets") s.testNoTargets = v == "1";
@@ -95,13 +115,16 @@ std::string newKey() {
 } // namespace
 
 class QDParty final : public CppUserModBase {
-    enum Command { None, Host, Join, Leave, Regroup };
+    enum Command { None, Host, Join, Leave, Regroup, OwnSave };
     struct Teammate { qdp::RemoteClock clock{1.0 / 30}; qdp::Interpolator motion; qdp::TeammateBody body; uint32_t level = 0; float health = 0, maxHealth = 100; bool down = false; float raising = 0; bool falling = false; uint32_t attacks = 0; double heard = -1e9, downAt = 0; };
 
     std::atomic<int> command{None}; // keys arrive on UE4SS's thread, everything else runs on the game's
     qdp::UdpSocket socket;
     qdp::BadConnection connection{socket}; // plain, unless a test asks for lag
-    qdp::Session session{connection};
+    qdp::SteamLink link{connection};       // and Steam users beside it
+    qdp::Session session{link};
+    qdp::Steam steam;
+    qdp::Saves saves;
     qdp::Game game;
     std::array<Teammate, qdp::kMaxPlayers> team;
     qdp::Session::State shown = qdp::Session::State::Idle;
@@ -109,6 +132,30 @@ class QDParty final : public CppUserModBase {
     qdp::Targeting targeting;
     qdp::Shots shots;
     qdp::World world;
+    qdp::Hazards hazards;
+    qdp::Rules rules;
+    float bossHealth = 0.6f;
+    // The menu
+    struct Item { std::string text, value; std::function<void()> enter; std::function<void(int)> turn; };
+    enum class Page { Closed, Main, Friends } page = Page::Closed;
+    int chosen = 0;
+    bool inputTaken = false;
+    std::vector<qdp::Steam::Friend> friends;
+    qdp::SaveChoice saveChoice = qdp::SaveChoice::Continue;
+    bool saveChosen = false;
+    // Joining or hosting
+    std::optional<qdp::Invitation> invitation; // a friend's, to be used instead of the settings
+    std::string key;                           // the host's own
+    int waiting = None;                        // starts once the other save has loaded
+    double waitingSince = 0, nextSteam = 0, closeSteamAt = 0;
+    RC::Unreal::FWeakObjectPtr oldPawn, lastPawn;
+    double pawnSince = 0;
+    std::string inviteWaiting;
+    size_t testKeys = 0; double nextTestKey = 0;
+    bool testWoken = false; double describedAt = 0;
+    uint32_t woken = 0;
+    double wokenAt = -1e9;
+    double nextAnims = 0, bossToldAt = -1e9, testRestAt = 0, nextHazard = 0;
     qdp::Mortality mortality;
     qdp::Hud hud;
     bool wasDown = false, introSkipped = false;
@@ -132,7 +179,8 @@ class QDParty final : public CppUserModBase {
     int hostEnemies = 0, killsShown = 0;
     uint32_t testKilled = 0;
     std::string autoStart;
-    double testStepAt = 0, describeAt = 0;
+    double soloSkipAt = 0;
+    double testStepAt = 0, describeAt = 0, dissectAt = 0;
     bool broken = false;
 
     static double seconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -140,7 +188,7 @@ class QDParty final : public CppUserModBase {
 public:
     QDParty() {
         ModName = STR("QDParty");
-        ModVersion = STR("0.7.0");
+        ModVersion = STR("0.8.0");
         ModDescription = STR("Co-op for Queen's Domain");
         const Input::Handler::ModifierKeyArray ctrl{Input::ModifierKey::CONTROL};
         register_keydown_event(Input::Key::F5, ctrl, [this] { command = Host; });
@@ -154,15 +202,30 @@ public:
             if (shown == qdp::Session::State::Hosting) for (const auto& c : world.history()) session.send(c.encode(), true, p);
         };
         session.onLeave = [this](int p) { log("player " + std::to_string(p + 1) + " left"); forget(p); };
-        targeting.byShot = [this](qdp::Vec3 body) { return shots.struckNear(body); };
+        shots.onEnemy = [this](RC::Unreal::UObject* e) { enemies.began(e); };
+        rules.followsHost = [this](RC::Unreal::UObject* e) { return enemies.idOf(e) != 0; };
+        rules.onWake = [this](RC::Unreal::UObject* spawner, bool whole) {
+            const auto me = game.localPlayer(seconds());
+            if (!me) return;
+            const uint32_t id = qdp::hashOf(spawner);
+            if (seconds() - wokenAt < 1 && id == woken) return;
+            woken = id; wokenAt = seconds();
+            session.send(qdp::Wake{me->level, id, whole}.encode(), true, 0);
+        };
+        rules.stillFought = [this](qdp::Vec3 boss) {
+            const double now = seconds();
+            for (auto& t : team) if (qdp::Interpolator::Sample s; now - t.heard < 5 && !t.down && t.health > 0 && t.motion.sample(t.clock.show(now), s) && (s.pos - boss).length() < 6000) return true;
+            return false;
+        };
         targeting.onHurt = [this](int p, float amount) {
             hurtSent += amount;
             session.send(qdp::Hurt{amount}.encode(), true, p);
         };
-        enemies.onHit = [this](uint32_t id, float amount) {
-            session.send(qdp::EnemyHit{id, amount}.encode(), true, 0);
+        enemies.onHit = [this](uint32_t id, float amount, float stagger) {
+            session.send(qdp::EnemyHit{id, amount, stagger}.encode(), true, 0);
             if (Settings::testing()) log("test: hit " + enemies.describe(id) + " for " + std::to_string(int(amount)));
         };
+        steam.onInvitation = [this](const std::string& c) { inviteWaiting = c; };
         session.onMessage = [this](int from, std::span<const uint8_t> d) { receive(from, d); };
     }
 
@@ -173,7 +236,8 @@ public:
         o.HookName = STR("Tick");
         Hook::RegisterEngineTickPostCallback([this](auto&, UEngine*, float, bool) { tick(); }, o);
         autoStart = Settings::load().autoStart;
-        log("ready (game " + qdp::Game::build() + "). Ctrl+F5 host, Ctrl+F6 join, Ctrl+F7 leave, Ctrl+F8 go to a teammate.");
+        log("ready (game " + qdp::Game::build() + "). Ctrl+F5 host, Ctrl+F6 join, Ctrl+F7 leave, Ctrl+F8 go to a teammate, F9 menu.");
+        if (const std::wstring c = GetCommandLineW(); c.find(L"QDPARTY-") != std::wstring::npos) inviteWaiting = std::string(c.begin(), c.end()); // started by Steam for an invitation
     }
 
 private:
@@ -189,33 +253,71 @@ private:
 
     void step(double now) {
         if (!autoStart.empty() && game.localPlayer(now)) {
-            command = autoStart == "host" ? Host : autoStart == "join" ? Join : None;
-            autoStart.clear();
-            if (const auto level = Settings::load().testLevel; !level.empty()) game.openLevel(now, level);
+            if (game.levelName(now) == "title_screen") {
+                static bool opened = false;
+                if (!opened) { opened = true; dissect(now, "title"); if (const auto level = Settings::load().testLevel; !level.empty()) game.openLevel(now, level); }
+            } else {
+                command = autoStart == "host" ? Host : autoStart == "join" ? Join : None;
+                if (autoStart == "none") soloSkipAt = now + 5; // a new save starts with a scene
+                autoStart.clear();
+            }
         }
-        if (const int c = command.exchange(None)) run(c, now);
+        if (soloSkipAt > 0 && now > soloSkipAt) { soloSkipAt = 0; game.skipIntro(now); }
+        if (Settings::testing() && dissectAt >= 0 && GetEnvironmentVariableW(L"QDPARTY_DISSECT", nullptr, 0) > 0) {
+            if (dissectAt == 0) dissectAt = now + 30;
+            else if (now > dissectAt) { dissectAt = -1; dissect(now, "level"); }
+        }
+        outside(now);
+        {   // A level that is still loading its parts must not be left again at once: the engine can crash on that.
+            auto* p = game.pawn(now);
+            if (p != lastPawn.Get()) { lastPawn = p; pawnSince = now; }
+        }
+        if (const int c = command; c != None) {
+            if (c == Leave || c == Regroup || now - pawnSince > 8 || !game.pawn(now)) { command = None; run(c, now); }
+            else if (now >= noticeUntil) tell("One moment...");
+        }
+        proceed(now);
+        menu(now);
         session.update(now);
         connection.flush();
         using S = qdp::Session::State;
         if (session.state() != shown) {
             shown = session.state();
-            if (shown == S::Joined) log("joined the host");
-            if (shown == S::Failed) log(session.error());
+            if (shown == S::Joined) tell("You joined the host");
+            if (shown == S::Failed) tell(session.error());
             if (shown == S::Failed || shown == S::Idle) {
                 for (int i = 0; i < qdp::kMaxPlayers; ++i) forget(i);
                 enemies.release();
                 targeting.stop();
                 shots.stop();
+                hazards.stop();
+                rules.stop();
                 world.stop();
                 mortality.stop(game, now);
-                hud.stop();
-            } else if (shown == S::Hosting || shown == S::Joined) { shots.start(shown == S::Hosting); mortality.start(); hud.start(); world.start(); }
+                hud.clear();
+            } else if (shown == S::Hosting || shown == S::Joined) { shots.start(shown == S::Hosting); hazards.start(shown == S::Hosting); rules.start(shown == S::Hosting); bossHealth = Settings::load().bossHealth; mortality.start(); world.start(); }
             if (const double d = Settings::testing() ? Settings::load().testDownTime : 0; d > 0) mortality.rule.firstTime = mortality.rule.leastTime = d;
         }
-        if (shown != S::Hosting && shown != S::Joined) return;
+        if (shown != S::Hosting && shown != S::Joined) { hud.small = now < noticeUntil ? notice : std::string{}; return; }
         const auto me = game.localPlayer(now);
         if (me) enemies.scan(me->level);
         party(me, now);
+        const int players = 1 + static_cast<int>(std::count_if(team.begin(), team.end(), [&](const Teammate& t) { return me && t.level == me->level && now - t.heard < 5; }));
+        rules.together = players > 1;
+        rules.update(game, now);
+        if (players > 1) game.keepRunning(now);
+        if (shown == S::Hosting) enemies.toughness = qdp::bossToughness(players, bossHealth);
+        rules.toughness = enemies.toughness;
+        rules.bringSome(enemies);
+        if (rules.restAsked && me) {
+            rules.restAsked = false;
+            if (shown == S::Hosting) rest(session.self(), me->level, me->pos, now);
+            else session.send(qdp::Rest{qdp::Rest::Ask, me->level, static_cast<uint8_t>(session.self()), me->pos}.encode(), true, 0);
+        }
+        if (me) if (const auto boss = enemies.bossFight(me->level)) {
+            if (now - bossToldAt > 20 && (*boss - me->pos).length() > 6000 && now >= noticeUntil) { notice = "A teammate is fighting a boss: Ctrl+F8 to join them"; noticeUntil = now + 8; }
+            bossToldAt = now;
+        }
         if (me) {
             for (const auto& c : world.changes(me->level)) { session.send(c.encode(), true); if (Settings::testing()) log("test: world change sent: " + world.look(c.id)); }
             const int before = world.applied;
@@ -234,9 +336,17 @@ private:
             for (auto& t : team) { qdp::Interpolator::Sample s; if (t.level == me->level && now - t.heard < 5 && t.motion.sample(t.clock.show(now), s)) players.push_back(s.pos); }
             if (const auto dead = enemies.deaths(me->level); !dead.enemies.empty()) session.send(dead.encode(), true);
             hostEnemies = 0;
+            for (const auto& b : enemies.missing(now, me->level, me->pos)) session.send(b.encode(), false);
             for (const auto& b : enemies.report(now, me->level, players)) { hostEnemies += int(b.enemies.size()); session.send(b.encode(), false); }
         }
-        if (me && shown == S::Hosting) for (const auto& a : enemies.animations(now)) {
+        if (me && shown == S::Hosting) {
+            for (const auto& s : enemies.summons(now, me->level)) session.send(s.encode(), true);
+            const auto r = hazards.report(now, me->level, enemies);
+            for (const auto& s : r.began) { session.send(s.encode(), true); if (Settings::testing()) log("test: hazard " + s.cls + " with " + std::to_string(s.props.size()) + " settings"); }
+            for (const auto& s : r.states) session.send(s.encode(), false);
+            for (const auto& s : r.ended) session.send(s.encode(), true);
+        }
+        if (me && shown == S::Hosting && now >= nextAnims) for (nextAnims = now + 1.0 / 30; const auto& a : enemies.animations(now)) {
             session.send(a.encode(), true);
             if (Settings::testing()) { static std::ofstream anims(Settings::file().replace_extension(".anims.txt"), std::ios::trunc); anims << a.id << " " << a.position << " " << a.montage << "\n"; }
         }
@@ -260,7 +370,8 @@ private:
             if (!Settings::testing() || !Settings::load().testNoTargets) targeting.update(game, now, players, choose ? &enemies : nullptr);
         }
         if (me && shown == S::Joined) {
-            enemies.follow(now, me->level);
+            enemies.follow(now, me->level, me->pos);
+            hazards.follow(game, now, enemies.showing(), me->level, enemies);
             shots.trace = Settings::testing();
             shots.follow(game, now, enemies.showing(), me->level, enemies);
             if (enemies.kills != killsShown) { killsShown = enemies.kills; log("an enemy died in the host's game: " + enemies.describe(enemies.lastKill)); }
@@ -277,6 +388,26 @@ private:
             for (size_t i = 0; i < team.size(); ++i) if (auto& t = team[i]; now - t.heard < 2 && t.motion.sample(t.clock.show(now), at)) players << std::format("{:.4f},{},{:.1f},{:.1f},{:.1f}\n", t.clock.show(now), i + 1, at.pos.x, at.pos.y, at.pos.z);
             players << std::format("{:.4f},{},{:.1f},{:.1f},{:.1f}\n", now, session.self() + 1, me->pos.x, me->pos.y, me->pos.z);
             players.flush();
+        }
+        if (Settings::testing() && me && testStepAt == -2 && describeAt == 0) {
+            static const auto t0 = Settings::load();
+            if (shown == S::Hosting && !t0.testHazard.empty() && now >= nextHazard) { // beside each teammate, as a boss would
+                nextHazard = now + 4;
+                qdp::Interpolator::Sample at;
+                for (auto& t : team) if (now - t.heard < 2 && t.motion.sample(t.clock.show(now), at)) if (auto* by = enemies.nearestTo(at.pos)) {
+                    static size_t turn = 0; std::vector<std::string> kinds; std::stringstream in(t0.testHazard); for (std::string k; std::getline(in, k, ',');) kinds.push_back(k);
+                    log("test: " + hazards.test(game, now, by, kinds[turn++ % kinds.size()], at.pos - qdp::Vec3{0, 0, 80}));
+                }
+            }
+            if (t0.testWake && !testWoken && now - describedAt > 4) { testWoken = true; log("test: walked into the reach of " + enemies.wakeNearest(me->pos)); }
+            { // TestTrials=8 summon,14 lose: seconds after the start, and what
+                static std::vector<std::pair<double, std::string>> trials = [] { std::vector<std::pair<double, std::string>> v; std::stringstream in(t0.testTrials); for (std::string p; std::getline(in, p, ',');) v.push_back({std::atof(p.c_str()), p.substr(p.find(' ') + 1)}); return v; }();
+                if (!trials.empty() && now - describedAt > trials.front().first) { const auto what = trials.front().second; trials.erase(trials.begin()); if (what == "title") { log("test: to the title screen, slot " + std::to_string(saves.slot(game, now))); game.openLevel(now, "title_screen"); } else log("test: " + enemies.trial(what, game.pawn(now), me->pos)); }
+            }
+            if (const double wait = std::atof(t0.testRest.c_str()); wait > 0) {
+                if (testRestAt == 0) testRestAt = now + wait;
+                else if (testRestAt > 0 && now > testRestAt) { testRestAt = -1; log("test: resting"); rules.restAsked = true; }
+            }
         }
         if (testHits > 0 && me && now >= nextTestHit) {
             nextTestHit = now + 2;
@@ -306,6 +437,7 @@ private:
             else line += "; enemies from the host " + std::to_string(e.fromHost) + ", matched " + std::to_string(e.matched) + " (not loaded here " + std::to_string(e.unplaced) + "), off by " + std::to_string(int(e.gap)) + " cm (when first matched " + std::to_string(int(e.firstGap)) + "), animations " + std::to_string(enemies.animsPlayed) + " played " + std::to_string(enemies.animsFailed) + " failed, ghosts " + std::to_string(enemies.ghosts) + ", my health " + std::to_string(me ? int(me->health) : 0) + ", damage taken from the host " + std::to_string(int(hurtTaken));
             line += std::format("; hurt by this game {:.0f}, deaths held back {}, hud drawn {}", localLoss, mortality.held, hud.drawn);
             line += std::format("; shots {}, failed {}, own ones removed {}", shots.count, shots.failed, shots.removed);
+            line += std::format("; hazards {}, failed {}, own ones removed {}; enemies made {}, hidden {}, brought back {}, own summons removed {}; toughness {:.1f}, softened {}, hits left to players {}, to the host {}, rests held {}, boss resets held {}, rewards {}, lost {}, staggers {}", hazards.count, hazards.failed, hazards.removed, enemies.made, enemies.hiddenNow, enemies.returned, enemies.removed, rules.toughness, rules.softened, rules.hitsLeftToPlayers, rules.hitsLeftToHost, rules.restsHeld, rules.resetsHeld, rules.rewards, rules.rewardsLost, enemies.staggers);
             line += std::format("; mod {:.2f} ms a frame, longest {:.1f}; {:.0f} frames a second, longest frame {:.0f} ms", frames ? spent / frames * 1000 : 0, longest * 1000, frames / std::max(0.001, now - countedFrom), longestFrame * 1000);
             spent = longest = longestFrame = 0; frames = 0; countedFrom = now;
             log(line);
@@ -318,7 +450,7 @@ private:
             testStepAt = -1;
             if (const float d = Settings::load().testStep; d != 0) { game.skipIntro(now); game.stepForward(now, d); log("test: stepped forward"); testStepAt = -2; describeAt = now + 6; }
         } else if (describeAt > 0 && now > describeAt) {
-            describeAt = 0;
+            describeAt = 0; describedAt = now;
             game.describe(now, Settings::file().replace_extension(".classes.txt"));
             log("test: described");
             if (me && Settings::load().testWorld) { log("test: savable objects:" + world.census()); log("test: changing " + world.test(me->pos)); }
@@ -351,7 +483,7 @@ private:
             if (now - t.heard > 5) continue;
             const auto n = session.players().find(static_cast<int>(i));
             qdp::Hud::Mate m;
-            m.name = n != session.players().end() && !n->second.empty() ? n->second : "Player " + std::to_string(i + 1);
+            m.name = n != session.players().end() && !n->second.empty() && n->second != "Player" ? n->second : "Player " + std::to_string(i + 1);
             m.health = t.health; m.maxHealth = t.maxHealth; m.down = t.down;
             qdp::Interpolator::Sample s;
             m.here = me && t.level == me->level && t.motion.sample(t.clock.show(now), s);
@@ -394,6 +526,37 @@ private:
         }
     }
 
+    // Host: someone rests. Enemies return for everyone, or, while another player is fighting, for no one.
+    void rest(int player, uint32_t level, qdp::Vec3 at, double now) {
+        bool busy = player != 0 && now - lastHurt < 6;
+        for (int p = 0; p < qdp::kMaxPlayers; ++p) if (p != player && (p == 0 || now - team[static_cast<size_t>(p)].heard < 5)) busy |= targeting.fighting(p);
+        if (const auto boss = enemies.bossFight(level)) { // it may be after somebody else just now
+            const auto me = game.localPlayer(now);
+            if (player != 0 && me && !mortality.rule.down() && (me->pos - *boss).length() < 6000) busy = true;
+            for (int p = 1; p < qdp::kMaxPlayers; ++p) { auto& t = team[static_cast<size_t>(p)]; if (qdp::Interpolator::Sample at; p != player && now - t.heard < 5 && !t.down && t.motion.sample(t.clock.show(now), at) && (at.pos - *boss).length() < 6000) busy = true; }
+        }
+        qdp::Rest r{busy ? qdp::Rest::Refused : qdp::Rest::Granted, level, static_cast<uint8_t>(player), at};
+        log("player " + std::to_string(player + 1) + (busy ? " rests, but a teammate is fighting: the enemies stay" : " rests: the enemies return"));
+        if (!busy) session.send(r.encode(), true);
+        else if (player) session.send(r.encode(), true, player);
+        rested(r, now);
+    }
+    void rested(const qdp::Rest& r, double now) {
+        const bool mine = r.player == session.self();
+        if (r.kind == qdp::Rest::Refused) { if (mine) { notice = "A teammate is fighting: the enemies stay"; noticeUntil = now + 5; } return; }
+        const auto me = game.localPlayer(now);
+        if (!me || me->level != r.level) return;
+        rules.rest(enemies);
+        mortality.rule.rested();
+        if (mine) return;
+        const auto n = session.players().find(r.player);
+        notice = (n != session.players().end() && !n->second.empty() ? n->second : std::string("A teammate")) + " rested";
+        if ((me->pos - r.pos).length() < 1500 && !mortality.rule.down()) { game.refresh(now); notice += " with you"; }
+        else notice += ": the enemies have returned";
+        noticeUntil = now + 5;
+        log(notice);
+    }
+
     // To a teammate in the same level. Not a way out of a fight, so not soon after being hurt.
     void regroup(double now) {
         const auto me = game.localPlayer(now);
@@ -409,33 +572,195 @@ private:
         notice = "No teammate to go to"; noticeUntil = now + 3;
     }
 
+    // Developer builds: QDPARTY_DISSECT names a folder; classes.txt in it lists assets to load first.
+    void dissect(double, const char* part) {
+        wchar_t to[1024]{};
+        if (const auto n = GetEnvironmentVariableW(L"QDPARTY_DISSECT", to, 1024); n == 0 || n >= 1024) return;
+        std::vector<std::string> load;
+        if (part == std::string("level")) { std::ifstream in(std::filesystem::path(to) / "classes.txt"); for (std::string l; std::getline(in, l);) if (!l.empty()) load.push_back(l); }
+        log("test: dissected " + std::to_string(game.dissect(std::filesystem::path(to) / part, load)));
+    }
+
     void keepSaves() {
         const auto to = game.backUpSaves();
         log(to ? "your saves were copied to QDPartyBackups\\" + to->filename().string() : "no saves were copied: none found, or the copy failed");
     }
 
+    // Things that come from outside the game: Steam, invitations, and the title screen.
+    void outside(double now) {
+        if (!steam.running() && now >= nextSteam) {
+            nextSteam = now + 5;
+            static const bool wanted = Settings::load().steam;
+            if (wanted && steam.start(link)) log(steam.status());
+        }
+        if (closeSteamAt > 0 && now > closeSteamAt) { closeSteamAt = 0; link.closeAll(); }
+        saves.watch(game, now);
+        static double nextLevel = 0; static bool inLevel = false;
+        if (now >= nextLevel) { nextLevel = now + 0.5; if (Settings::testing()) { static int was = -2; if (const int n = saves.slot(game, now); n != was) { was = n; log("test: save slot " + std::to_string(n)); } } const auto l = game.levelName(now); inLevel = !l.empty() && l != "title_screen"; if (inLevel) hud.start(); }
+        if (!inviteWaiting.empty() && inLevel && waiting == None) {
+            const auto i = qdp::Invitation::read(inviteWaiting);
+            inviteWaiting.clear();
+            if (!i) return tell("The invitation could not be read");
+            invitation = i;
+            command = Join;
+        }
+    }
+    void tell(const std::string& s) { notice = s; noticeUntil = seconds() + 5; log(s); }
+
+    static std::string clipboard() {
+        std::string out;
+        if (!OpenClipboard(nullptr)) return out;
+        if (HANDLE h = GetClipboardData(CF_TEXT)) if (const auto* t = static_cast<const char*>(GlobalLock(h))) { out.assign(t, strnlen(t, std::min<size_t>(GlobalSize(h), 2000))); GlobalUnlock(h); }
+        CloseClipboard();
+        return out;
+    }
+    static bool copy(const std::string& s) {
+        if (!OpenClipboard(nullptr)) return false;
+        EmptyClipboard();
+        HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, s.size() + 1);
+        bool ok = false;
+        if (h) { std::memcpy(GlobalLock(h), s.c_str(), s.size() + 1); GlobalUnlock(h); ok = SetClipboardData(CF_TEXT, h) != nullptr; if (!ok) GlobalFree(h); }
+        CloseClipboard();
+        return ok;
+    }
+    std::string myInvitation() const { qdp::Invitation i; i.steam = steam.self(); i.key = key; return i.text(); }
+
+    std::vector<Item> items(double now) {
+        using S = qdp::Session::State;
+        std::vector<Item> v;
+        if (page == Page::Friends) {
+            for (const auto& f : friends) {
+                if (v.size() >= 12) break;
+                v.push_back({(Settings::testing() ? "Friend " + std::to_string(v.size() + 1) : f.name.substr(0, 40)) + (f.playing ? "  (playing)" : ""), "", [this, id = f.id] {
+                    if (Settings::testing()) return tell("test: would invite"); // never from a test
+                    tell(steam.invite(id, myInvitation()) ? "Invitation sent" : "Steam did not send the invitation"); }, {}});
+            }
+            v.push_back({"Back", "", [this] { page = Page::Main; chosen = 0; }, {}});
+            return v;
+        }
+        if (shown == S::Hosting || shown == S::Joined || shown == S::Joining) {
+            if (shown == S::Hosting && steam.running()) {
+                v.push_back({"Invite a Steam friend", "", [this] { friends = steam.friends(); page = Page::Friends; chosen = 0; if (friends.empty()) tell("No friends are online"); }, {}});
+                v.push_back({"Copy an invitation to send", "", [this] { tell(copy(myInvitation()) ? "Copied: send it to your friend" : "The clipboard is busy"); }, {}});
+            }
+            if (shown != S::Joining) v.push_back({"Go to a teammate", "", [this] { command = Regroup; page = Page::Closed; }, {}});
+            v.push_back({shown == S::Hosting ? "Stop hosting" : "Leave", "", [this] { command = Leave; page = Page::Closed; }, {}});
+        } else {
+            v.push_back({"Host a game", "", [this] { command = Host; page = Page::Closed; }, {}});
+            v.push_back({"Join: paste a friend's invitation", "", [this] {
+                const auto i = qdp::Invitation::read(clipboard());
+                if (!i) return tell("Copy your friend's invitation first");
+                invitation = i; command = Join; page = Page::Closed; }, {}});
+            if (const auto s = Settings::load(); !s.address.empty() && !s.key.empty()) v.push_back({"Join the address in qdparty.ini", "", [this] { invitation.reset(); command = Join; page = Page::Closed; }, {}});
+            if (saves.shared(game, now)) v.push_back({"Return to your own save", "", [this] { command = OwnSave; page = Page::Closed; }, {}});
+            else {
+                static const char* const names[] = {"co-op save", "new copy of this save", "this save itself"};
+                v.push_back({"Play with", names[static_cast<int>(saveChoice)], {}, [this](int d) { saveChoice = static_cast<qdp::SaveChoice>((static_cast<int>(saveChoice) + 3 + d) % 3); }});
+            }
+        }
+        v.push_back({"Close", "", [this] { page = Page::Closed; }, {}});
+        return v;
+    }
+
+    void menu(double now) {
+        const bool here = game.pawn(now) != nullptr;
+        if (!saveChosen) { saveChosen = true; const auto w = Settings::load().save; saveChoice = w == "fresh" ? qdp::SaveChoice::Fresh : w == "same" ? qdp::SaveChoice::Same : qdp::SaveChoice::Continue; }
+        std::string test;
+        if (Settings::testing() && now >= nextTestKey && here && game.levelName(now) != "title_screen") {
+            nextTestKey = now + 1;
+            static const auto all = Settings::load().testMenu;
+            if (testKeys < all.size()) test = all.substr(testKeys++, 1); // o open, u up, d down, l left, r right, e enter, . wait
+        }
+        auto key_ = [&](std::string_view t, std::initializer_list<const wchar_t*> names) { if (test == t) return true; for (const auto* n : names) if (game.pressed(now, n)) return true; return false; };
+        if (key_("o", {L"F9"})) { page = page == Page::Closed && here && game.levelName(now) != "title_screen" ? Page::Main : Page::Closed; chosen = 0; }
+        if (!here) page = Page::Closed;
+        if (page != Page::Closed) {
+            auto v = items(now);
+            const int n = static_cast<int>(v.size());
+            if (key_("u", {L"Up", L"W", L"Gamepad_DPad_Up"})) chosen = (chosen + n - 1) % n;
+            if (key_("d", {L"Down", L"S", L"Gamepad_DPad_Down"})) chosen = (chosen + 1) % n;
+            chosen = std::clamp(chosen, 0, n - 1);
+            const auto& at = v[static_cast<size_t>(chosen)];
+            const int turn = key_("r", {L"Right", L"D", L"Gamepad_DPad_Right"}) - key_("l", {L"Left", L"A", L"Gamepad_DPad_Left"});
+            if (turn && at.turn) at.turn(turn);
+            if (key_("e", {L"Enter", L"SpaceBar", L"Gamepad_FaceButton_Bottom"})) { if (at.enter) { const auto f = at.enter; f(); } else if (at.turn) at.turn(1); }
+            if (key_("b", {L"BackSpace", L"Gamepad_FaceButton_Right"})) { page = page == Page::Friends ? Page::Main : Page::Closed; chosen = 0; }
+        }
+        const bool open = page != Page::Closed;
+        if (open != inputTaken) { inputTaken = open; if (open || !mortality.rule.down()) game.takeInput(now, open); }
+        hud.menu.clear();
+        if (!open) return;
+        const auto v = items(now);
+        using S = qdp::Session::State;
+        hud.menu.push_back({page == Page::Friends ? "Invite a friend" : shown == S::Hosting ? "Hosting, " + std::to_string(session.players().size()) + " here" : shown == S::Joined ? "Playing together" : shown == S::Joining ? "Joining..." : "Play together", "", true});
+        for (const auto& i : v) hud.menu.push_back({i.text, i.value, false});
+        hud.chosen = std::clamp(chosen, 0, static_cast<int>(v.size()) - 1) + 1;
+        hud.hint = now < noticeUntil ? notice : "Arrows: choose    Enter: select    F9: close";
+    }
+
     void run(int c, double now) {
         if (c == Regroup) return regroup(now);
+        waiting = None;
+        if (c == Leave || session.state() != qdp::Session::State::Idle) { session.leave(); closeSteamAt = now + 1; } // the goodbye has to get out
+        if (c == Leave) return tell("You left the session");
+        if (c == OwnSave) { saves.back(game, now); return tell(saves.said); }
+        if (!game.pawn(now) || game.levelName(now) == "title_screen") return tell("Load your save first");
         const auto s = Settings::load();
-        qdp::Session::Config config{s.name, s.key, qdp::Game::build(), 10.0};
-        session.leave();
-        if (c == Leave) { log("left the session"); return; }
+        if (c == Join && !invitation) {
+            qdp::Invitation i; i.address = s.address; i.key = s.key;
+            if (i.address.empty() || i.key.empty()) return tell("Paste an invitation from the menu (F9), or set Address and Key in qdparty.ini");
+            invitation = i;
+        }
+        keepSaves();
+        if (Settings::testing()) { if (s.testSlot >= 0 && saves.slot(game, now) < 0) saves.setSlot(s.testSlot); if (saves.slot(game, now) < 0) saveChoice = qdp::SaveChoice::Same; }
+        oldPawn = game.pawn(now);
+        const auto r = saves.enter(game, now, saveChoice);
+        tell(saves.said);
+        if (r == qdp::Saves::Result::Failed) { invitation.reset(); return; }
+        if (saveChoice == qdp::SaveChoice::Fresh) saveChoice = qdp::SaveChoice::Continue; // a copy once, not at every start
+        waiting = c;
+        waitingSince = r == qdp::Saves::Result::Loading ? now : -1;
+    }
+
+    // Hosts or joins as soon as the save to play with is there.
+    void proceed(double now) {
+        if (waiting == None) return;
+        if (waitingSince >= 0) {
+            if (now - waitingSince > 90) { waiting = None; invitation.reset(); return tell("The save took too long to load"); }
+            auto* p = game.pawn(now);
+            if (!p || now - waitingSince < 2 || p == oldPawn.Get() || game.levelName(now) == "title_screen") return;
+        }
+        const int c = waiting;
+        waiting = None;
+        const auto s = Settings::load();
+        qdp::Session::Config config{s.name, s.key, qdp::Game::build(), 25.0}; // loading a level can take over ten seconds
+        connection.clock = seconds; connection.lag = s.testLag / 1000; connection.jitter = s.testJitter / 1000; connection.loss = s.testLoss / 100;
+        closeSteamAt = 0; link.closeAll();
         if (c == Host) {
             if (config.key.empty()) config.key = newKey();
-            keepSaves();
-            connection.clock = seconds; connection.lag = s.testLag / 1000; connection.jitter = s.testJitter / 1000; connection.loss = s.testLoss / 100;
-            if (!socket.open(s.port)) return log("UDP port " + std::to_string(s.port) + " is in use");
+            key = config.key;
+            const bool udp = socket.open(s.port);
+            if (!udp && !link.ready()) return tell("UDP port " + std::to_string(s.port) + " is in use");
+            link.open = true;
             session.host(config);
-            log("hosting on UDP port " + std::to_string(s.port) + ", join key " + config.key);
-            return;
+            log((udp ? "hosting on UDP port " + std::to_string(s.port) : "hosting through Steam only: UDP port " + std::to_string(s.port) + " is in use") + ", join key " + config.key);
+            return tell("Hosting. Press F9 to invite friends");
         }
-        const auto at = qdp::parseEndpoint(s.address, 27800);
-        if (!at || s.key.empty()) return log("set Address and Key in qdparty.ini first");
-        connection.clock = seconds; connection.lag = s.testLag / 1000; connection.jitter = s.testJitter / 1000; connection.loss = s.testLoss / 100;
-        if (!socket.open(0)) return log("no UDP port could be opened");
-        keepSaves();
+        const auto i = invitation;
+        invitation.reset();
+        if (!i) return;
+        config.key = i->key;
+        std::optional<qdp::Endpoint> at;
+        if (i->steam) {
+            if (!link.ready()) return tell("This invitation needs Steam, which is not running");
+            if (i->steam == steam.self()) return tell("That is your own invitation");
+            link.expected = i->steam;
+            at = link.endpointOf(i->steam);
+        } else at = qdp::parseEndpoint(i->address, 27800);
+        if (!at) return tell("The address could not be read");
+        if (!socket.open(0) && !i->steam) return tell("No UDP port could be opened");
         session.join(config, *at, now);
-        log("joining " + s.address);
+        tell("Joining...");
     }
 
     void receive(int from, std::span<const uint8_t> d) {
@@ -449,6 +774,23 @@ private:
             if (type == qdp::Msg::ShotSpawn) { if (const auto s = qdp::ShotSpawn::decode(r)) shots.receive(*s); return; }
             if (type == qdp::Msg::ShotStates) { if (const auto s = qdp::ShotStates::decode(r)) shots.receive(*s); return; }
             if (type == qdp::Msg::ShotEnd) { if (const auto s = qdp::ShotEnd::decode(r)) shots.receive(*s); return; }
+        }
+        if (from == 0 && shown == qdp::Session::State::Joined) {
+            if (type == qdp::Msg::HazardSpawn) { if (const auto s = qdp::HazardSpawn::decode(r)) hazards.receive(*s); return; }
+            if (type == qdp::Msg::HazardStates) { if (const auto s = qdp::HazardStates::decode(r)) hazards.receive(*s); return; }
+            if (type == qdp::Msg::HazardEnd) { if (const auto s = qdp::HazardEnd::decode(r)) hazards.receive(*s); return; }
+            if (type == qdp::Msg::Summon) { if (const auto s = qdp::Summon::decode(r)) enemies.receive(*s, seconds()); return; }
+        }
+        if (type == qdp::Msg::Wake) {
+            if (const auto w = qdp::Wake::decode(r); w && shown == qdp::Session::State::Hosting) { const bool ok = enemies.wake(*w); if (Settings::testing()) log("test: player " + std::to_string(from + 1) + " woke " + enemies.describe(w->id) + (ok ? "" : ", but not here")); }
+            return;
+        }
+        if (type == qdp::Msg::Rest) {
+            const auto s = qdp::Rest::decode(r);
+            if (!s) return;
+            if (s->kind == qdp::Rest::Ask && shown == qdp::Session::State::Hosting) rest(from, s->level, s->pos, seconds());
+            if (s->kind != qdp::Rest::Ask && from == 0 && shown == qdp::Session::State::Joined) rested(*s, seconds());
+            return;
         }
         if (type == qdp::Msg::EnemyAnim && from == 0 && shown == qdp::Session::State::Joined) {
             if (const auto a = qdp::EnemyAnim::decode(r)) enemies.receive(*a);
@@ -465,7 +807,9 @@ private:
             auto& t = team[static_cast<size_t>(from)];
             const auto h = qdp::EnemyHit::decode(r);
             if (!h || !t.motion.sample(t.clock.show(now), at)) return;
+            rules.exact = true; // that player's game has divided a boss's damage already
             const auto [enemy, share] = enemies.takeHit(*h, at.pos);
+            rules.exact = false;
             if (enemy) targeting.hit(enemy, from, share, now);
             if (Settings::testing()) log("test: player " + std::to_string(from + 1) + " hit for " + std::to_string(int(h->amount)) + (enemy ? ": " : ", refused: ") + enemies.describe(h->id));
             return;

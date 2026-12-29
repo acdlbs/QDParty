@@ -19,3 +19,10 @@ From the game's own class data and test runs with two copies of the game (see [`
 - An enemy's identity is its `OwningSpawner`; the spawner's `CurrentManagedEnemy` is cleared at once on death.
 - `bIsAIDisabled` on an enemy stops its AI.
 - If a second player character's `Health` runs out, the game shows Game Over to the local player.
+- Boss spawners start a fight through `Activate`; `ActivateEnemy` alone wakes the enemy but not the rest of the fight,
+  such as a dragon's rider, the doors and the music.
+- Some enemies do more after each hit in their own `TryApplyDamage`: the dragon's rider jumps off in `CheckForSplit`.
+  Damage applied with `DamageHP` alone skips that, and staggering too.
+- The active save slot is the console variable `FS.SaveSlot`. With Steam running, saves are in a folder named after the
+  Steam account; `GetSaveSlotName` includes it.
+- Opening a level again while it is still loading its parts can crash the engine.

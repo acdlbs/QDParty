@@ -1,3 +1,4 @@
+#include "../core/steam.hpp"
 #include "../core/messages.hpp"
 #include "../core/motion.hpp"
 #include "../core/laststand.hpp"
@@ -96,7 +97,7 @@ int main() {
     }
     { // damage: only a real, positive amount
         for (float v : {12.5f, 0.f, -5.f, 1e9f, float(NAN), float(INFINITY)}) { auto d = Hurt{v}.encode(); Reader r(d); r.num<uint8_t>(); CHECK(Hurt::decode(r).has_value() == (v == 12.5f));
-            auto e = EnemyHit{9, v}.encode(); Reader q(e); q.num<uint8_t>(); CHECK(EnemyHit::decode(q).has_value() == (v == 12.5f)); }
+            auto e = EnemyHit{9, v}.encode(); Reader q(e); q.num<uint8_t>(); CHECK(EnemyHit::decode(q).has_value() == (v == 12.5f)); e = EnemyHit{9, 1, v}.encode(); Reader s(e); s.num<uint8_t>(); const auto h = EnemyHit::decode(s); CHECK(h.has_value() == (v == 12.5f || v == 0)); if (h) CHECK(h->stagger == v); }
     }
     { // animations
         EnemyAnim a{1.5, 7, "/Game/Enemies/Mossy/Attack_Montage.Attack_Montage", 0.2f, 1.f}; auto d = a.encode(); Reader r(d); r.num<uint8_t>(); auto o = EnemyAnim::decode(r);
@@ -159,6 +160,46 @@ int main() {
             if (now > 1 && t > 0 && way.sample(t, s)) worst = std::max(worst, (s.pos - truth[static_cast<size_t>(std::min(479., t / dt))]).length());
         }
         std::printf("homing shot, furthest from the host's path at the moment shown: %.0f cm\n", worst); CHECK(worst < 30);
+    }
+    { // attacks that are not projectiles, summoned enemies, resting
+        using P = HazardSpawn::Prop; HazardSpawn h; h.sent = 4; h.id = 3; h.level = 2; h.enemy = 8; h.cls = "/Game/Enemies/Queen/QueenLaser_BP.QueenLaser_BP_C"; h.pos = {1, 2, 3}; h.rot = {0, 90, 0}; h.scale = {2, 2, 1};
+        h.props = {{"Duration", P::Number, {2.5f, 0, 0}}, {"Count", P::Integer, {}, -4}, {"Snap", P::Flag, {}, 1}, {"Bone", P::Name, {}, 0, "head"}, {"Aim", P::Vector, {7, 8, 9}}, {"Damage", P::Amount, {30, 0, 0}}, {"Queen", P::Enemy, {}, 8}, {"Player", P::Player}};
+        auto d = h.encode(); Reader r(d); r.num<uint8_t>(); auto o = HazardSpawn::decode(r);
+        CHECK(o && o->props.size() == 8 && o->props[0].vec.x == 2.5f && o->props[1].integer == -4 && o->props[3].text == "head" && o->props[4].vec.z == 9 && o->props[6].integer == 8 && o->props[7].name == "Player" && o->scale.x == 2 && o->rot.y == 90);
+        for (size_t i = 1; i < d.size(); ++i) { Reader q(std::span(d).first(i)); q.num<uint8_t>(); CHECK(!HazardSpawn::decode(q)); }
+        h.props.assign(60, {std::string(60, 'x'), P::Name, {}, 0, std::string(60, 'y')}); auto big = h.encode(); CHECK(big.size() <= kMaxPayload); { Reader q(big); q.num<uint8_t>(); auto u = HazardSpawn::decode(q); CHECK(u && !u->props.empty()); }
+        h.props = {{"Damage", P::Amount, {-5, 0, 0}}}; { auto b = h.encode(); Reader q(b); q.num<uint8_t>(); CHECK(!HazardSpawn::decode(q)); }
+        h.props.clear(); h.cls = "/Script/Engine.Actor"; { auto b = h.encode(); Reader q(b); q.num<uint8_t>(); CHECK(!HazardSpawn::decode(q)); }
+        HazardStates b; b.sent = 5; for (uint32_t k = 0; k < HazardStates::kMax; ++k) b.hazards.push_back({k, {float(k), 0, 0}, {0, 45, 0}}); auto e = b.encode(); Reader q(e); q.num<uint8_t>(); auto u = HazardStates::decode(q); CHECK(u && u->hazards[9].pos.x == 9 && u->hazards[9].rot.y == 45 && e.size() <= kMaxPayload);
+        Summon s{5, 2, "/Game/Enemies/Necro/Add_BP.Add_BP_C", "/Game/Enemies/Necro/Add_Data.Add_Data", {1, 2, 3}, 90}; auto f = s.encode(); { Reader x(f); x.num<uint8_t>(); auto y = Summon::decode(x); CHECK(y && y->data == s.data && y->yaw == 90); }
+        s.data = "/Game/UI/Menu.Menu"; f = s.encode(); { Reader x(f); x.num<uint8_t>(); CHECK(!Summon::decode(x)); }
+        Rest t{Rest::Granted, 7, 2, {4, 5, 6}}; auto g = t.encode(); { Reader x(g); x.num<uint8_t>(); auto y = Rest::decode(x); CHECK(y && y->kind == Rest::Granted && y->player == 2 && y->pos.y == 5); } g[1] = 9; { Reader x(g); x.num<uint8_t>(); CHECK(!Rest::decode(x)); }
+        EnemyBatch m; m.toughness = 1.6f; m.enemies.push_back({1, {}, 0, false, 5, true, true, false}); m.enemies.push_back({2, {}, 0, false, 0, false, false, true}); auto k = m.encode(); { Reader x(k); x.num<uint8_t>(); auto y = EnemyBatch::decode(x); CHECK(y && y->toughness == 1.6f && y->enemies[0].awake && y->enemies[0].boss && !y->enemies[0].absent && !y->enemies[0].dead && y->enemies[1].absent); }
+        { Wake n{3, 9, true}; auto z = n.encode(); Reader x(z); x.num<uint8_t>(); auto y = Wake::decode(x); CHECK(y && y->id == 9 && y->whole); Reader c(std::span(z).first(4)); c.num<uint8_t>(); CHECK(!Wake::decode(c)); }
+        CHECK(bossToughness(1, 0.6f) == 1.f && std::abs(bossToughness(3, 0.6f) - 2.2f) < 1e-5f);
+    }
+    { // invitations
+        auto i = Invitation::read("  steam://x +connect QDPARTY-76561190000000001-ABCD2345\r\n"); CHECK(i && i->steam == 76561190000000001ull && i->key == "ABCD2345" && Invitation::read(i->text())->steam == i->steam);
+        i = Invitation::read("192.168.1.5:27800 KEYKEY12\n"); CHECK(i && !i->steam && i->address == "192.168.1.5:27800" && i->key == "KEYKEY12");
+        for (const char* bad : {"", " ", "hello there", "QDPARTY-", "QDPARTY-12345", "QDPARTY-12345-", "QDPARTY-12345-a b", "QDPARTY-99999999999999999999999-ABCDEFGH", "1.2.3.4", "1.2.3.4 a;b!"}) CHECK(!Invitation::read(bad));
+        CHECK(!Invitation::read(std::string(5000, 'x')));
+    }
+    { // a whole session through a pretend Steam: host, two players and a stranger
+        struct Mail { uint64_t from, to; Bytes data; }; static std::vector<Mail> post; static std::map<uint64_t, std::vector<uint64_t>> accepted; static int released; post.clear(); accepted.clear(); released = 0;
+        struct User { uint64_t id; }; struct None_ : Datagrams { void send(const Endpoint&, std::span<const uint8_t>) override {} bool receive(Endpoint&, Bytes&) override { return false; } } none;
+        auto api = [](User* u) { SteamApi a; a.messages = u;
+            a.setId = [](SteamApi::Identity* w, uint64_t id) { w->type = 16; w->size = 8; std::memcpy(w->data, &id, 8); }; a.getId = [](const SteamApi::Identity* w) { uint64_t id; std::memcpy(&id, w->data, 8); return id; };
+            a.send = [](void* s, const SteamApi::Identity& to, const void* d, uint32_t n, int, int) { uint64_t id; std::memcpy(&id, to.data, 8); const auto me = static_cast<User*>(s)->id; accepted[me].push_back(id); const auto* p = static_cast<const uint8_t*>(d); post.push_back({me, id, Bytes(p, p + n)}); return 1; };
+            a.receive = [](void* s, int, SteamApi::Message** out, int) { const auto me = static_cast<User*>(s)->id; auto& ok = accepted[me];
+                for (auto i = post.begin(); i != post.end(); ++i) if (i->to == me && std::find(ok.begin(), ok.end(), i->from) != ok.end()) { auto* m = new SteamApi::Message{}; m->size = int32_t(i->data.size()); m->data = new uint8_t[i->data.size()]; std::memcpy(m->data, i->data.data(), i->data.size()); std::memcpy(m->peer.data, &i->from, 8); m->release = [](SteamApi::Message* x) { delete[] static_cast<uint8_t*>(x->data); delete x; ++released; }; *out = m; post.erase(i); return 1; }
+                return 0; };
+            a.accept = [](void* s, const SteamApi::Identity& w) { uint64_t id; std::memcpy(&id, w.data, 8); accepted[static_cast<User*>(s)->id].push_back(id); return true; }; a.close = [](void*, const SteamApi::Identity&) { return true; }; return a; };
+        User uh{7001}, ua{7002}, ub{7003}, ux{7004}; SteamLink lh(none), la(none), lb(none), lx(none); lh.use(api(&uh)); la.use(api(&ua)); lb.use(api(&ub)); lx.use(api(&ux));
+        CHECK(!lh.requested(7002)); lh.open = true; la.expected = lb.expected = lx.expected = 7001; CHECK(!la.requested(7003)); CHECK(la.requested(7001));
+        Session h(lh), a(la), b(lb), x(lx); h.random = a.random = b.random = x.random = secureRandom; int atB = 0; b.onMessage = [&](int from, std::span<const uint8_t> d) { atB += from == 1 && d.size() == 4; };
+        h.host(cfg("Host")); a.join(cfg("Ann"), *la.endpointOf(7001), 0); auto wrong = cfg("Eve"); wrong.key = "WRONGKEY"; x.join(wrong, *lx.endpointOf(7001), 0); bool sent = false;
+        for (int i = 0; i < 300; ++i) { for (auto id : {7002, 7003, 7004}) if (i == 5) CHECK(lh.requested(uint64_t(id))); h.update(i * 0.02); a.update(i * 0.02); if (i == 60) b.join(cfg("Bob"), *lb.endpointOf(7001), i * 0.02); b.update(i * 0.02); x.update(i * 0.02); if (!sent && b.state() == Session::State::Joined) { a.send(msg(1), true); sent = true; } }
+        CHECK(a.state() == Session::State::Joined && b.state() == Session::State::Joined && x.state() != Session::State::Joined && h.players().size() == 3); CHECK(atB == 1 && released > 10);
     }
     { // enemy targeting
         using C = std::array<Candidate, 4>; Threat t;

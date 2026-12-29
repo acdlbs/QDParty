@@ -8,7 +8,7 @@ namespace qdp {
 constexpr float kWorldLimit = 4'000'000.f; // 40 km: anything further is a bad packet
 inline bool sane(Vec3 v) { return std::abs(v.x) < kWorldLimit && std::abs(v.y) < kWorldLimit && std::abs(v.z) < kWorldLimit; }
 
-enum class Msg : uint8_t { PlayerState = 1, ShotSpawn, ShotStates, ShotEnd, Enemies, Hurt, EnemyHit, EnemyAnim, WorldChange };
+enum class Msg : uint8_t { PlayerState = 1, ShotSpawn, ShotStates, ShotEnd, Enemies, Hurt, EnemyHit, EnemyAnim, WorldChange, HazardSpawn, HazardStates, HazardEnd, Summon, Rest, Wake };
 
 struct PlayerState {
     double sent = 0;    // the sender's clock
@@ -78,25 +78,27 @@ struct ShotEnd {
 
 // Where the host's enemies are. An enemy is named by its spawner, which the level places alike in every game.
 struct EnemyBatch {
-    struct Enemy { uint32_t id = 0; Vec3 pos; float yaw = 0; bool dead = false; float hp = 0; };
+    // awake: it has noticed someone. boss: part of a boss fight. absent: the host's game has no such enemy now.
+    struct Enemy { uint32_t id = 0; Vec3 pos; float yaw = 0; bool dead = false; float hp = 0; bool awake = false, boss = false, absent = false; };
     static constexpr size_t kMax = 45; // fits one packet
     double sent = 0;
     uint32_t level = 0;
+    float toughness = 1; // bosses take this many times fewer damage, for the size of the party
     std::vector<Enemy> enemies;
     Bytes encode() const {
-        Writer w; w.num(static_cast<uint8_t>(Msg::Enemies)); w.num(sent); w.num(level);
+        Writer w; w.num(static_cast<uint8_t>(Msg::Enemies)); w.num(sent); w.num(level); w.num(toughness);
         const size_t n = std::min(enemies.size(), kMax); w.num(static_cast<uint8_t>(n));
         for (size_t i = 0; i < n; ++i) {
             const auto& e = enemies[i];
-            w.num(e.id); w.vec(e.pos); w.num(static_cast<int16_t>(std::clamp(e.yaw, -180.f, 180.f) * 180.f)); w.num(static_cast<uint8_t>(e.dead)); w.num(e.hp);
+            w.num(e.id); w.vec(e.pos); w.num(static_cast<int16_t>(std::clamp(e.yaw, -180.f, 180.f) * 180.f)); w.num(static_cast<uint8_t>(int(e.dead) | int(e.awake) << 1 | int(e.boss) << 2 | int(e.absent) << 3)); w.num(e.hp);
         }
         return w.out;
     }
     static std::optional<EnemyBatch> decode(Reader& r) {
-        EnemyBatch b; b.sent = r.num<double>(); b.level = r.num<uint32_t>(); const size_t n = r.num<uint8_t>();
-        if (!r.ok || n > kMax) return std::nullopt;
+        EnemyBatch b; b.sent = r.num<double>(); b.level = r.num<uint32_t>(); b.toughness = r.num<float>(); const size_t n = r.num<uint8_t>();
+        if (!r.ok || n > kMax || !(b.toughness >= 1 && b.toughness <= 10)) return std::nullopt;
         for (size_t i = 0; i < n; ++i) {
-            Enemy e; e.id = r.num<uint32_t>(); e.pos = r.vec(); e.yaw = r.num<int16_t>() / 180.f; e.dead = r.num<uint8_t>() != 0; e.hp = r.num<float>();
+            Enemy e; e.id = r.num<uint32_t>(); e.pos = r.vec(); e.yaw = r.num<int16_t>() / 180.f; const auto f = r.num<uint8_t>(); e.dead = f & 1; e.awake = f & 2; e.boss = f & 4; e.absent = f & 8; e.hp = r.num<float>();
             if (!r.ok || !sane(e.pos)) return std::nullopt;
             b.enemies.push_back(e);
         }
@@ -114,9 +116,9 @@ struct Hurt {
 // A joined player to the host: I took this much health off your enemy.
 struct EnemyHit {
     uint32_t id = 0;
-    float amount = 0;
-    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::EnemyHit)); w.num(id); w.num(amount); return w.out; }
-    static std::optional<EnemyHit> decode(Reader& r) { EnemyHit h; h.id = r.num<uint32_t>(); h.amount = r.num<float>(); if (!r.done() || !(h.amount > 0) || h.amount > 100'000) return std::nullopt; return h; }
+    float amount = 0, stagger = 0; // stagger: how much closer it is to losing its balance
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::EnemyHit)); w.num(id); w.num(amount); w.num(stagger); return w.out; }
+    static std::optional<EnemyHit> decode(Reader& r) { EnemyHit h; h.id = r.num<uint32_t>(); h.amount = r.num<float>(); h.stagger = r.num<float>(); if (!r.done() || !(h.amount > 0) || h.amount > 100'000 || !(h.stagger >= 0) || h.stagger > 100'000) return std::nullopt; return h; }
 };
 
 // Host to everyone: an enemy began an animation (an attack, a stagger), or stopped one (empty name).
@@ -149,4 +151,116 @@ struct WorldChange {
         return c;
     }
 };
+
+// A lightning strike, a ground wave, a laser, a puddle: something an enemy made that hurts by itself and is no
+// projectile. The other games make the same one with the same settings.
+struct HazardSpawn {
+    // One setting that differs from the class's own. kind says how to read it.
+    struct Prop {
+        enum Kind : uint8_t { Number, Integer, Flag, Name, Vector, Amount, Enemy, Player, Last = Player }; // Amount: the damage; Enemy: an id
+        std::string name; Kind kind = Number;
+        Vec3 vec;              // Number and Amount in x
+        int32_t integer = 0;   // Integer, Flag, Enemy
+        std::string text;      // Name
+    };
+    static constexpr size_t kMaxProps = 20;
+    double sent = 0;
+    uint32_t id = 0, level = 0, enemy = 0;
+    std::string cls;
+    Vec3 pos, rot, scale{1, 1, 1}; // rot: pitch, yaw, roll
+    std::vector<Prop> props;
+    Bytes encode() const {
+        Writer w; w.num(static_cast<uint8_t>(Msg::HazardSpawn)); w.num(sent); w.num(id); w.num(level); w.num(enemy); w.str(cls, 200); w.vec(pos); w.vec(rot); w.vec(scale);
+        const size_t count = w.out.size(); w.num(uint8_t{0}); uint8_t n = 0;
+        for (const auto& p : props) {
+            if (n == kMaxProps || w.out.size() + 2 + p.name.size() + p.text.size() + 16 > 1000) break; // one packet
+            w.str(p.name, 60); w.num(static_cast<uint8_t>(p.kind)); ++n;
+            switch (p.kind) {
+            case Prop::Number: case Prop::Amount: w.num(p.vec.x); break;
+            case Prop::Integer: case Prop::Flag: case Prop::Enemy: w.num(p.integer); break;
+            case Prop::Name: w.str(p.text, 60); break;
+            case Prop::Vector: w.vec(p.vec); break;
+            case Prop::Player: break;
+            }
+        }
+        w.out[count] = n; return w.out;
+    }
+    static std::optional<HazardSpawn> decode(Reader& r) {
+        HazardSpawn s; s.sent = r.num<double>(); s.id = r.num<uint32_t>(); s.level = r.num<uint32_t>(); s.enemy = r.num<uint32_t>(); s.cls = r.str(200); s.pos = r.vec(); s.rot = r.vec(); s.scale = r.vec();
+        const size_t n = r.num<uint8_t>(); if (!r.ok || n > kMaxProps) return std::nullopt;
+        for (size_t i = 0; i < n; ++i) {
+            Prop p; p.name = r.str(60); const auto k = r.num<uint8_t>(); if (!r.ok || k > Prop::Last) return std::nullopt; p.kind = static_cast<Prop::Kind>(k);
+            switch (p.kind) {
+            case Prop::Number: case Prop::Amount: p.vec.x = r.num<float>(); if (p.kind == Prop::Amount && !(p.vec.x >= 0 && p.vec.x <= 10'000)) return std::nullopt; break;
+            case Prop::Integer: case Prop::Flag: case Prop::Enemy: p.integer = r.num<int32_t>(); break;
+            case Prop::Name: p.text = r.str(60); break;
+            case Prop::Vector: p.vec = r.vec(); break;
+            case Prop::Player: break;
+            }
+            s.props.push_back(std::move(p));
+        }
+        if (!r.done() || !sane(s.pos) || !sane(s.rot) || !(s.scale.length() < 1000) || !ShotSpawn::allowedClass(s.cls)) return std::nullopt;
+        return s;
+    }
+};
+struct HazardStates {
+    struct Hazard { uint32_t id = 0; Vec3 pos, rot; };
+    static constexpr size_t kMax = 35;
+    double sent = 0;
+    std::vector<Hazard> hazards;
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::HazardStates)); w.num(sent); w.num(static_cast<uint8_t>(hazards.size())); for (const auto& s : hazards) { w.num(s.id); w.vec(s.pos); w.vec(s.rot); } return w.out; }
+    static std::optional<HazardStates> decode(Reader& r) {
+        HazardStates b; b.sent = r.num<double>(); const auto n = r.num<uint8_t>(); if (n > kMax) return std::nullopt;
+        for (int i = 0; i < n; ++i) { Hazard s; s.id = r.num<uint32_t>(); s.pos = r.vec(); s.rot = r.vec(); if (!sane(s.pos) || !sane(s.rot)) return std::nullopt; b.hazards.push_back(s); }
+        if (!r.done()) return std::nullopt;
+        return b;
+    }
+};
+struct HazardEnd {
+    double sent = 0;
+    uint32_t id = 0;
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::HazardEnd)); w.num(sent); w.num(id); return w.out; }
+    static std::optional<HazardEnd> decode(Reader& r) { HazardEnd e; e.sent = r.num<double>(); e.id = r.num<uint32_t>(); if (!r.done()) return std::nullopt; return e; }
+};
+
+// An enemy that no spawner made, such as a skeleton a boss calls up. After this it is in the EnemyBatch like the rest.
+struct Summon {
+    uint32_t id = 0, level = 0;
+    std::string cls, data; // class, and the asset with its health and attacks
+    Vec3 pos;
+    float yaw = 0;
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::Summon)); w.num(id); w.num(level); w.str(cls, 200); w.str(data, 200); w.vec(pos); w.num(yaw); return w.out; }
+    static std::optional<Summon> decode(Reader& r) {
+        Summon s; s.id = r.num<uint32_t>(); s.level = r.num<uint32_t>(); s.cls = r.str(200); s.data = r.str(200); s.pos = r.vec(); s.yaw = r.num<float>();
+        if (!r.done() || s.id == 0 || !sane(s.pos) || !ShotSpawn::allowedClass(s.cls) || !EnemyAnim::allowed(s.data)) return std::nullopt;
+        return s;
+    }
+};
+
+// Resting. A joined player asks; the host says yes to everyone, or no to the one who asked.
+struct Rest {
+    enum Kind : uint8_t { Ask, Granted, Refused };
+    Kind kind = Ask;
+    uint32_t level = 0;
+    uint8_t player = 0; // who rests
+    Vec3 pos;           // where: teammates close by rest too
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::Rest)); w.num(static_cast<uint8_t>(kind)); w.num(level); w.num(player); w.vec(pos); return w.out; }
+    static std::optional<Rest> decode(Reader& r) {
+        Rest s; const auto k = r.num<uint8_t>(); s.level = r.num<uint32_t>(); s.player = r.num<uint8_t>(); s.pos = r.vec();
+        if (!r.done() || k > Refused || !sane(s.pos)) return std::nullopt;
+        s.kind = static_cast<Kind>(k); return s;
+    }
+};
+
+// A joined player walked into a trap or a boss's arena: the host's enemy has to wake up.
+struct Wake {
+    uint32_t level = 0, id = 0; // id: the spawner
+    bool whole = false;         // the spawner was switched on, not only its enemy woken
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::Wake)); w.num(level); w.num(id); w.num(static_cast<uint8_t>(whole)); return w.out; }
+    static std::optional<Wake> decode(Reader& r) { Wake s; s.level = r.num<uint32_t>(); s.id = r.num<uint32_t>(); s.whole = r.num<uint8_t>() != 0; if (!r.done()) return std::nullopt; return s; }
+};
+
+// How many times fewer damage a boss takes with this many players. Below the number of players, so that a party
+// still wins faster than one player would.
+inline float bossToughness(int players, float perPlayer) { return 1.f + std::clamp(perPlayer, 0.f, 2.f) * static_cast<float>(std::clamp(players, 1, 4) - 1); }
 } // namespace qdp

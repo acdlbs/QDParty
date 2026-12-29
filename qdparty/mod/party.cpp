@@ -90,7 +90,8 @@ void Hud::draw(UObject* hud, int width, int height) {
         Call(hud, STR("DrawRect")).set(STR("RectColor"), c).set(STR("ScreenX"), x).set(STR("ScreenY"), y).set(STR("ScreenW"), w).set(STR("ScreenH"), h).run();
     };
     auto text = [&](const std::string& s, Color c, float x, float y, float scale, bool centred) {
-        const std::wstring w(s.begin(), s.end()); // names are plain ASCII
+        std::wstring w(s.size(), L' ');
+        w.resize(static_cast<size_t>(MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), static_cast<int>(w.size()))));
         const Text t{w.c_str(), static_cast<int32>(w.size() + 1), static_cast<int32>(w.size() + 1)};
         scale *= unit;
         if (centred) {
@@ -103,6 +104,21 @@ void Hud::draw(UObject* hud, int width, int height) {
         put(c, 0);
     };
     const Color bone{0.85f, 0.8f, 0.68f, 1}, blood{0.62f, 0.05f, 0.04f, 1}, dark{0, 0, 0, 0.55f}, gold{0.85f, 0.62f, 0.2f, 1};
+    if (!menu.empty()) {
+        const float w = 760 * unit, row = 46 * unit, h = row * (menu.size() + 2.2f), left = (width - w) / 2;
+        float top = (height - h) / 2;
+        rect({0.02f, 0.018f, 0.015f, 0.88f}, left, top, w, h);
+        rect(gold, left, top, w, 3 * unit); rect(gold, left, top + h - 3 * unit, w, 3 * unit);
+        top += 24 * unit;
+        for (size_t i = 0; i < menu.size(); ++i, top += row) {
+            const bool on = static_cast<int>(i) == chosen && !menu[i].title;
+            if (on) rect({0.35f, 0.24f, 0.08f, 0.55f}, left + 16 * unit, top - 6 * unit, w - 32 * unit, row - 6 * unit);
+            text(menu[i].text, menu[i].title ? gold : bone, left + 32 * unit, top, menu[i].title ? 1.7f : 1.45f, false);
+            if (!menu[i].value.empty()) text("< " + menu[i].value + " >", on ? gold : bone, left + 400 * unit, top, 1.45f, false);
+        }
+        text(hint, {0.6f, 0.57f, 0.5f, 1}, width / 2.f, top + 10 * unit, 1.1f, true);
+        return;
+    }
     float y = 170 * unit;
     for (const auto& m : mates) {
         const float x = 40 * unit, w = 260 * unit, share = m.maxHealth > 0 ? std::clamp(m.health / m.maxHealth, 0.f, 1.f) : 0;

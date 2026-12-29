@@ -1,0 +1,60 @@
+// What makes shared fights fair: who decides a hit, how tough bosses are, what bosses make, and when enemies return.
+#pragma once
+#include "game.hpp"
+
+namespace qdp {
+// Things enemies make that hurt by themselves and are no projectiles: lightning, ground waves, lasers, puddles.
+// As with shots, the other games make the same one, and each game decides whether its own player was hit.
+class Hazards {
+public:
+    ~Hazards() { if (active == this) active = nullptr; }
+    void start(bool host);
+    void stop();
+    struct Report { std::vector<HazardSpawn> began; std::vector<HazardStates> states; std::vector<HazardEnd> ended; };
+    Report report(double now, uint32_t level, Enemies& enemies);                        // host, every frame
+    void receive(const HazardSpawn& s);                                                // joined
+    void receive(const HazardStates& s);
+    void receive(const HazardEnd& e);
+    void follow(Game& game, double now, double show, uint32_t level, Enemies& enemies); // joined, every frame
+    static bool covers(RC::Unreal::UClass* c);
+    int count = 0, failed = 0, removed = 0;
+    std::string test(Game& game, double now, RC::Unreal::UObject* enemy, const std::string& cls, Vec3 at); // for tests: makes one
+private:
+    struct Made { RC::Unreal::FWeakObjectPtr actor; std::vector<HazardSpawn::Prop> props; };
+    struct Going { RC::Unreal::FWeakObjectPtr actor; uint32_t id = 0; Vec3 pos, rot; bool moved = false; };
+    struct Copy { HazardSpawn spawn; Interpolator place, turn; double end = 0; bool made = false; RC::Unreal::FWeakObjectPtr actor; };
+    static inline Hazards* active = nullptr;
+    bool hosting = false, making = false, hooked = false;
+    std::vector<Made> begun;
+    std::vector<Going> going;
+    std::map<uint32_t, Copy> copies;
+    uint32_t nextId = 1;
+    double nextStates = 0;
+    Enemies* known = nullptr;
+    void begin(RC::Unreal::UObject* o);
+};
+
+// The game's own functions that have to work differently while playing together.
+class Rules {
+public:
+    ~Rules() { if (active == this) active = nullptr; }
+    void start(bool host);
+    void stop();
+    void update(Game& game, double now) { player = game.pawn(now); }
+    bool together = false;                                        // someone else is playing now
+    float toughness = 1;                                          // bosses take this many times fewer damage
+    bool exact = false;                                           // set while passing on damage already divided
+    std::function<bool(RC::Unreal::UObject* enemy)> followsHost;  // joined: is it the host's enemy?
+    std::function<bool(Vec3 boss)> stillFought;                   // host: is a teammate still fighting there?
+    std::function<void(RC::Unreal::UObject* spawner, bool whole)> onWake; // joined: this player set off a trap or a boss
+    bool passingOn = false;
+    bool restAsked = false;                                       // the game wanted every enemy back
+    void bringSome(Enemies& enemies);                             // every frame
+    void rest(Enemies& enemies);                                  // brings every enemy back
+    int hitsLeftToPlayers = 0, hitsLeftToHost = 0, softened = 0, restsHeld = 0, resetsHeld = 0, rewards = 0, rewardsLost = 0;
+private:
+    static inline Rules* active = nullptr;
+    bool hosting = false, hooked = false, resting = false;
+    RC::Unreal::FWeakObjectPtr player;
+};
+} // namespace qdp

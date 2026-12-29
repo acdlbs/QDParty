@@ -45,4 +45,16 @@ private:
     std::vector<uint8_t> params;
     bool bad = false;
 };
+
+struct alignas(16) Transform { float rotation[4], position[4], scale[4]; }; // UE 4.27's FTransform; rotation is a quaternion
+Transform placed(Vec3 pos, Vec3 rot, Vec3 scale = {1, 1, 1});               // rot: pitch, yaw, roll in degrees
+UObject* loadAsset(const TCHAR* path);
+UObject* gameplayStatics();
+UClass* enemyClass();
+UClass* actorClass();
+UObject* enemyBehind(UObject* o, bool& shot); // the enemy that a part, controller or attack belongs to
+bool flag(UObject* o, const TCHAR* name);
+std::string pathOf(UObject* o);               // "/Game/.../Name.Name"
+bool setObject(UObject* o, const TCHAR* name, UObject* value);
+uint32_t nameHash(const StringType& s);
 } // namespace qdp
