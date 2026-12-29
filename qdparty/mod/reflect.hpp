@@ -1,0 +1,48 @@
+// Small helpers for calling into the game by name.
+#pragma once
+#include "game.hpp"
+#include <Unreal/FProperty.hpp>
+#include <Unreal/NameTypes.hpp>
+#include <Unreal/UClass.hpp>
+#include <Unreal/UFunction.hpp>
+#include <Unreal/UObjectGlobals.hpp>
+#include <cstring>
+#include <vector>
+
+namespace qdp {
+using namespace RC;
+using namespace RC::Unreal;
+
+inline void log(const StringType& s) { Output::send<LogLevel::Default>(STR("[QDParty] {}\n"), s); }
+
+inline Vec3 toVec(const FVector& v) { return {static_cast<float>(v.X()), static_cast<float>(v.Y()), static_cast<float>(v.Z())}; }
+inline FVector toUnreal(Vec3 v) { return FVector(v.x, v.y, v.z); }
+inline FRotator facing(float yaw) { return FRotator(0, yaw, 0); }
+
+inline UObject* objectProperty(UObject* o, const TCHAR* name) {
+    auto** v = o ? o->GetValuePtrByPropertyNameInChain<UObject*>(name) : nullptr;
+    return v ? *v : nullptr;
+}
+
+// A reflected call whose parameters are placed by name, so a changed layout is noticed instead of corrupting memory.
+class Call {
+public:
+    Call(UObject* on, const TCHAR* function) : self(on), fn(on ? on->GetFunctionByNameInChain(function) : nullptr) {
+        if (fn) params.assign(static_cast<size_t>(fn->GetParmsSize()) + 16, 0);
+    }
+    template <class T> Call& set(const TCHAR* name, const T& v) { if (void* at = find(name, sizeof(T))) std::memcpy(at, &v, sizeof(T)); return *this; }
+    bool run() { if (!fn || bad) return false; self->ProcessEvent(fn, params.data()); return true; }
+    template <class T> T get(const TCHAR* name) { T v{}; if (void* at = find(name, sizeof(T))) std::memcpy(&v, at, sizeof(T)); return v; }
+    void* find(const TCHAR* name, size_t size) {
+        if (!fn) return nullptr;
+        FProperty* p = fn->FindProperty(FName(name, FNAME_Find));
+        if (!p || static_cast<size_t>(p->GetSize()) != size) { bad = true; return nullptr; }
+        return params.data() + p->GetOffset_Internal();
+    }
+private:
+    UObject* self;
+    UFunction* fn;
+    std::vector<uint8_t> params;
+    bool bad = false;
+};
+} // namespace qdp

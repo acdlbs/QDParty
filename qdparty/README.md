@@ -4,7 +4,7 @@ Our own co-op mod for Queen's Domain: a UE4SS 4.0.0 C++ mod, written from scratc
 for *what* a co-op mod for this game has to do (its README, and the behavior notes in
 [`docs/RE_NOTES.md`](../docs/RE_NOTES.md)). None of its code or files are used here.
 
-## Status: 0.5.0, an early base, not yet playable co-op
+## Status: 0.6.0, an early base, not yet playable co-op
 
 | | |
 |---|---|
@@ -19,8 +19,13 @@ for *what* a co-op mod for this game has to do (its README, and the behavior not
 | Enemies are in the same place in both games | compared with the host at the same moment, two copies on one PC, about 80 enemies: within 30 m of a player 99 % of samples within 10 cm, worst 31 cm; at any distance 99 % within 25 cm, worst 79 cm. Joined games show the host about 0.1-0.2 s late |
 | Enemy attack animations in joined games | played at the moment they belong to; no failures in the test log, not yet judged by eye |
 | No hitches from the mod | 1-2 ms a frame; longest frame 17 ms at 110-140 frames a second |
-| Enemy shots | 8 arrows from a Mossy Archer flew at player 2, and player 2's copies were within 1 cm of the host's path at the same moment. Whether a shot hits is decided in the game of the player it hits; that an arrow really hurts player 2 is not confirmed yet. Lasers, ground waves and boss attacks are not covered |
-| Down and revive, loot, doors, saves, bosses, menus | not started |
+| Teammates move smoothly | over a simulated bad connection (about 155 ms ping, jitter, 3 % loss): typically 0.2 cm from where they really were, 99 % within 1.5 cm |
+| Going down and being raised | at no health you go down for 30 s (10 s less each time, at least 10); a teammate within 2.5 m raises you in 3 s to 40 % health. If nobody does, or nobody stands, it is the game's own Game Over. Seen working in both directions of the display |
+| Dying and coming back | after Game Over, Continue kept player 2 in the session; Ctrl+F8 took them back to the host, where all 102 enemies nearby matched again. Ctrl+F8 does not work within 10 s of being hurt |
+| Saves are copied to `QDPartyBackups` when a session starts | tested with a dummy save |
+| Teammates' names, health and prompts on screen; a knight with helmet and axe that walks and swings | seen in screenshots |
+| Enemy shots | 8 arrows from a Mossy Archer flew at player 2, and player 2's copies were within 1 cm of the host's path at the same moment. Whether a shot hits is decided in the game of the player it hits. Arrows hurt player 2; effects such as poison or fire are not passed on yet. Lasers, ground waves and boss attacks are not covered |
+| Loot, doors, saves, bosses, menus | not started |
 
 Not tested: two real PCs, a real internet connection, more than two copies of the game.
 
@@ -59,6 +64,6 @@ For tests, `QDPARTY_INI` points a copy of the game at its own settings, which ma
 2. **Enemies on the host's word**: place, health, death and animations are done.
 3. **Enemies fight everyone**: done for melee. The sight range is a guessed 30 m; bosses are untested.
 4. **Projectiles**: done for shots built on the game's `Enemy_Projectile_Base`; lasers and ground waves are next.
-5. Down and revive; checkpoints.
+5. Checkpoints and rests together (going down and being raised is done).
 6. Doors, lifts, pickups, shared loot; co-op saves kept apart from solo saves.
 7. Bosses, cutscenes, conversations; a menu; Steam invites.

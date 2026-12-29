@@ -44,9 +44,13 @@ class Interpolator {
 public:
     struct Sample { double t; Vec3 pos, vel; float yaw; };
     float teleport = 1000.f;      // a jump longer than this (10 m) is shown at once
+    float fastest = 4000.f;       // and so is one of over 2 m that would take more speed than this
     void push(Sample s) {
         if (!q.empty() && s.t <= q.back().t) return;
-        if (!q.empty() && (s.pos - q.back().pos).length() > teleport) q.clear();
+        if (!q.empty()) {
+            const float jump = (s.pos - q.back().pos).length();
+            if (jump > teleport || (jump > 200 && jump > fastest * static_cast<float>(s.t - q.back().t))) q.clear();
+        }
         q.push_back(s);
         while (q.size() > 32) q.pop_front();
     }

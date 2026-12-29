@@ -15,7 +15,7 @@
 #include <optional>
 
 namespace qdp {
-struct LocalPlayer { Vec3 pos, vel; float yaw = 0, health = 0; uint32_t level = 0; };
+struct LocalPlayer { Vec3 pos, vel; float yaw = 0, health = 0, maxHealth = 100; uint32_t level = 0; bool falling = false; float lastAttack = 0; };
 
 class Game {
 public:
@@ -24,9 +24,13 @@ public:
     void openLevel(double now, const std::string& name); // for tests
     void skipIntro(double now);                              // for tests
     void describe(double now, const std::filesystem::path& to); // for tests: the game classes the mod works with
+    void walk(double now, Vec3 way);  // for tests
+    void look(double now, Vec3 at);   // for tests
     void moveTo(double now, Vec3 at);
     void setHealth(double now, float health); // for tests                        // for tests
     void stepForward(double now, float distance);            // for tests
+    // Copies the save files aside. Returns the folder, or nothing if there was nothing to copy.
+    std::optional<std::filesystem::path> backUpSaves();
     static std::string build();                         // identifies the game version
 private:
     RC::Unreal::FWeakObjectPtr controller;
@@ -34,18 +38,27 @@ private:
     friend class TeammateBody;
     friend class Targeting;
     friend class Shots;
+    friend class Mortality;
+    friend class Hud;
     RC::Unreal::AActor* pawn(double now);
 };
 
 // The knight that stands for a teammate. Only a picture: no collision, and enemies do not see it.
 class TeammateBody {
 public:
-    void show(Game& game, double now, Vec3 pos, float yaw);
+    // What the teammate is doing, for the animation.
+    struct Pose { Vec3 vel; bool down = false, falling = false; uint32_t attacks = 0; };
+    void show(Game& game, double now, Vec3 pos, float yaw, const Pose& pose);
     void remove();
     bool shown() const { return actor.Get() != nullptr; }
 private:
     RC::Unreal::FWeakObjectPtr actor;
-    double nextTry = 0;
+    std::array<RC::Unreal::FWeakObjectPtr, 2> worn; // helmet, axe
+    double nextTry = 0, clipUntil = 0;
+    const wchar_t* clip = nullptr;
+    uint32_t attacksShown = 0;
+    void play(const wchar_t* name, bool loop, float rate);
+    void wear(size_t slot, RC::Unreal::AActor* beside, const wchar_t* mesh, const wchar_t* bone);
     bool spawn(RC::Unreal::AActor* beside, Vec3 pos, float yaw);
 };
 
@@ -74,11 +87,12 @@ public:
     uint32_t hurtNearest(Vec3 to, float amount); // for tests
     uint32_t killNearest(Vec3 to);      // for tests
     int kills = 0; uint32_t lastKill = 0; // enemies that died here because they died in the host's game
+    int ghosts = 0; // told to die, but would not
     int animsSent = 0, animsPlayed = 0, animsFailed = 0;
     double showing() const { return shownNow; } // joined: the moment of the host's game now shown
-    struct Stats { int fromHost = 0, matched = 0; float firstGap = 0, gap = 0; } stats;           // gaps in cm, averages
+    struct Stats { int fromHost = 0, matched = 0, unplaced = 0; float firstGap = 0, gap = 0, farthest = 0; uint32_t which = 0; } stats;           // gaps in cm, averages
 private:
-    struct Track { Interpolator motion; double heard = 0; double diedAt = -1e9; bool dead = false, killed = false, driven = false; float firstGap = -1, hostHp = 0, hp = -1; double hitAt = -1e9; std::string hold; float holdRate = 1; RC::Unreal::FWeakObjectPtr enemy; };
+    struct Track { Interpolator motion; double heard = 0; double diedAt = -1e9; bool dead = false, killed = false, driven = false; float firstGap = -1, hostHp = 0, hp = -1; double hitAt = -1e9; std::string hold; float holdRate = 1; int killTries = 0; double nextKill = 0; RC::Unreal::FWeakObjectPtr enemy; };
     std::map<uint32_t, RC::Unreal::FWeakObjectPtr> spawners; // and enemies placed in the level without one
     std::map<uint32_t, Track> tracks;
     struct Seen { RC::Unreal::FWeakObjectPtr enemy; Vec3 pos; std::string montage; float position = 0; bool holding = false; int repeats = 0; double began = 0, told = 0; };
@@ -110,11 +124,12 @@ public:
     void receive(const ShotEnd& e);
     void follow(Game& game, double now, double show, uint32_t level, Enemies& enemies); // joined, every frame
     void record(std::ostream& out, double at) const;                // for tests
+    bool trace = false; // for tests: log what becomes of each
     int count = 0, failed = 0, removed = 0;
     float worst = 0;
 private:
     struct Shot { RC::Unreal::FWeakObjectPtr actor; uint32_t id = 0; Vec3 pos, vel; };
-    struct Copy { ShotSpawn spawn; Interpolator motion; double end = 0; bool made = false; RC::Unreal::FWeakObjectPtr actor; };
+    struct Copy { Copy() { motion.fastest = 1e6f; } ShotSpawn spawn; Interpolator motion; double end = 0; bool made = false; double released = 0; float nearest = 1e9f; RC::Unreal::FWeakObjectPtr actor; };
     static inline Shots* active = nullptr;
     bool hosting = false, making = false, hooked = false;
     std::vector<RC::Unreal::FWeakObjectPtr> begun;

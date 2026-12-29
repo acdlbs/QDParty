@@ -1,5 +1,6 @@
 #include "../core/messages.hpp"
 #include "../core/motion.hpp"
+#include "../core/laststand.hpp"
 #include "../core/threat.hpp"
 #include "../core/udp.hpp"
 #include <cstdio>
@@ -105,6 +106,7 @@ int main() {
         Interpolator i; for (int k = 0; k <= 20; ++k) i.push({k * 0.05, {k * 10.f, 0, 0}, {200, 0, 0}, k % 2 ? -179.f : 179.f});
         Interpolator::Sample o; CHECK(i.sample(0.525, o) && std::abs(o.pos.x - 105) < 0.5f && std::abs(o.yaw) > 178.9f && std::abs(o.vel.x - 200) < 1);
         CHECK(i.sample(9, o) && o.pos.x <= 241 && o.vel.x == 0); // stops soon after the last state instead of flying on
+        i.push({9.5, {500, 0, 0}, {}, 0}); i.push({9.53, {800, 0, 0}, {}, 0}); CHECK(i.sample(9.515, o) && o.pos.x == 800); // 3 m in a moment: moved, not walked
         i.push({10, {90000, 0, 0}, {}, 0}); CHECK(i.sample(10, o) && o.pos.x == 90000);
     }
     { // smoothness on a bad connection: 40 ms and up to 90 ms more, 5 % lost, the other clock 1000 s ahead
@@ -128,9 +130,17 @@ int main() {
         std::printf("bad connection, unevenness per frame: by arrival %.2f cm, by sender's clock %.2f cm; furthest from the true path %.1f cm; shown %.0f ms late\n", offA / frames, offS / frames, worst, (58 + 1000 - prev) * 1000);
         CHECK(offS < offA / 3); CHECK(worst < 25); CHECK(back <= 0);
     }
+    { // going down
+        using E = LastStand::Event; LastStand s; CHECK(!s.fall(0, false)); CHECK(s.fall(0, true) && s.down() && s.fall(0.1, true));
+        E e = E::None; double t = 0; auto run = [&](double sec, int help, bool any) { for (const double end = t + sec; t < end && e == E::None; t += 0.05) e = s.update(t, help, any); };
+        run(2, 1, true); CHECK(e == E::None && s.progress() > 0.5f); run(1.2, 1, true); CHECK(e == E::Raised && !s.down() && s.safe(t) && !s.safe(t + 3));
+        e = E::None; t = 100; s.fall(t, true); run(19, 0, true); CHECK(e == E::None); run(2, 0, true); CHECK(e == E::Died); // less time the second time
+        e = E::None; t = 200; s.fall(t, true); run(1, 0, false); CHECK(e == E::Died); // nobody left
+        s.rested(); e = E::None; t = 300; s.fall(t, true); run(28, 0, true); CHECK(e == E::None);
+    }
     { // shots
-        ShotSpawn s{2.5, 7, 9, 11, "/Game/Enemies/Shared/A.A_C", {1, 2, 3}, {4, 5, 6}}; auto d = s.encode(); Reader r(d); r.num<uint8_t>(); auto o = ShotSpawn::decode(r);
-        CHECK(o && o->sent == 2.5 && o->enemy == 11 && o->vel.z == 6);
+        ShotSpawn s{2.5, 7, 9, 11, "/Game/Enemies/Shared/A.A_C", {1, 2, 3}, {4, 5, 6}, 17}; auto d = s.encode(); Reader r(d); r.num<uint8_t>(); auto o = ShotSpawn::decode(r);
+        CHECK(o && o->sent == 2.5 && o->enemy == 11 && o->vel.z == 6 && o->damage == 17);
         ShotStates b; b.sent = 3; for (uint32_t k = 0; k < ShotStates::kMax; ++k) b.shots.push_back({k, {float(k), 0, 0}, {}}); auto e = b.encode(); Reader q(e); q.num<uint8_t>(); auto u = ShotStates::decode(q);
         CHECK(u && u->shots.size() == ShotStates::kMax && u->shots[9].pos.x == 9 && e.size() < 1200);
     }

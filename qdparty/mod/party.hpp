@@ -1,0 +1,42 @@
+// What players of a party share on top of the game: going down instead of dying, and seeing how the others are doing.
+#pragma once
+#include "../core/laststand.hpp"
+#include "game.hpp"
+
+namespace qdp {
+// Holds back the game's own player death while a teammate can still help.
+class Mortality {
+public:
+    LastStand rule;
+    ~Mortality() { if (active == this) active = nullptr; }
+    void start();
+    void stop(Game& game, double now);
+    LastStand::Event update(Game& game, double now, bool anyoneStanding, int helpers); // every frame
+    int held = 0; // deaths held back
+private:
+    static inline Mortality* active = nullptr;
+    bool hooked = false, standing = false, letDie = false, locked = false;
+    double clock = 0;
+    RC::Unreal::FWeakObjectPtr player;
+    RC::Unreal::UFunction* kill = nullptr;
+    bool holdBack(RC::Unreal::UObject* who);
+    void lock(Game& game, double now, bool on);
+};
+
+// Names, health and prompts, drawn with the game's own HUD.
+class Hud {
+public:
+    struct Mate { std::string name; Vec3 pos; float health = 0, maxHealth = 100, distance = 0; bool down = false, here = false; };
+    std::vector<Mate> mates;
+    std::string message, small; // middle of the screen
+    float progress = -1;        // bar under the message, 0 to 1; none below 0
+    ~Hud() { if (active == this) active = nullptr; }
+    void start();
+    void stop() { active = nullptr; mates.clear(); message.clear(); small.clear(); progress = -1; }
+    int drawn = 0;
+private:
+    static inline Hud* active = nullptr;
+    bool hooked = false;
+    void draw(RC::Unreal::UObject* hud, int width, int height);
+};
+} // namespace qdp

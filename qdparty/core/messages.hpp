@@ -15,13 +15,18 @@ struct PlayerState {
     uint32_t level = 0; // hash of the level's name: players in different levels do not see each other
     Vec3 pos, vel;
     float yaw = 0, pitch = 0, health = 0, maxHealth = 0;
+    bool down = false;  // waiting for a teammate
+    float raise = 0;    // how far a teammate has got, 0 to 1
+    bool falling = false;
+    uint32_t attacks = 0; // counts up with every attack
     Bytes encode() const {
         Writer w; w.num(static_cast<uint8_t>(Msg::PlayerState)); w.num(sent); w.num(level); w.vec(pos); w.vec(vel);
-        w.num(yaw); w.num(pitch); w.num(health); w.num(maxHealth); return w.out;
+        w.num(yaw); w.num(pitch); w.num(health); w.num(maxHealth); w.num(static_cast<uint8_t>(down)); w.num(raise); w.num(static_cast<uint8_t>(falling)); w.num(attacks); return w.out;
     }
     static std::optional<PlayerState> decode(Reader& r) {
         PlayerState s; s.sent = r.num<double>(); s.level = r.num<uint32_t>(); s.pos = r.vec(); s.vel = r.vec();
         s.yaw = r.num<float>(); s.pitch = r.num<float>(); s.health = r.num<float>(); s.maxHealth = r.num<float>();
+        s.down = r.num<uint8_t>() != 0; s.raise = r.num<float>(); s.falling = r.num<uint8_t>() != 0; s.attacks = r.num<uint32_t>();
         if (!r.done() || !sane(s.pos) || !sane(s.vel)) return std::nullopt;
         return s;
     }
@@ -32,8 +37,9 @@ struct ShotSpawn {
     uint32_t id = 0, level = 0, enemy = 0; // enemy: whose shot it is, 0 if unknown
     std::string cls; // Blueprint class path; must be a game enemy projectile
     Vec3 pos, vel;
+    float damage = 0;
     Bytes encode() const {
-        Writer w; w.num(static_cast<uint8_t>(Msg::ShotSpawn)); w.num(sent); w.num(id); w.num(level); w.num(enemy); w.str(cls, 200); w.vec(pos); w.vec(vel);
+        Writer w; w.num(static_cast<uint8_t>(Msg::ShotSpawn)); w.num(sent); w.num(id); w.num(level); w.num(enemy); w.str(cls, 200); w.vec(pos); w.vec(vel); w.num(damage);
         return w.out;
     }
     static bool allowedClass(const std::string& c) {
@@ -42,8 +48,8 @@ struct ShotSpawn {
                std::all_of(c.begin(), c.end(), [](unsigned char ch) { return std::isalnum(ch) || ch == '/' || ch == '_' || ch == '.' || ch == '-'; });
     }
     static std::optional<ShotSpawn> decode(Reader& r) {
-        ShotSpawn s; s.sent = r.num<double>(); s.id = r.num<uint32_t>(); s.level = r.num<uint32_t>(); s.enemy = r.num<uint32_t>(); s.cls = r.str(200); s.pos = r.vec(); s.vel = r.vec();
-        if (!r.done() || !sane(s.pos) || !sane(s.vel) || !allowedClass(s.cls)) return std::nullopt;
+        ShotSpawn s; s.sent = r.num<double>(); s.id = r.num<uint32_t>(); s.level = r.num<uint32_t>(); s.enemy = r.num<uint32_t>(); s.cls = r.str(200); s.pos = r.vec(); s.vel = r.vec(); s.damage = r.num<float>();
+        if (!r.done() || !(s.damage >= 0 && s.damage <= 10'000) || !sane(s.pos) || !sane(s.vel) || !allowedClass(s.cls)) return std::nullopt;
         return s;
     }
 };
