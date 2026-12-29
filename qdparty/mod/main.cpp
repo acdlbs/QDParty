@@ -33,6 +33,7 @@ struct Settings {
         GetModuleFileNameW(self, path, 1023);
         return std::filesystem::path(path).parent_path().parent_path() / "qdparty.ini"; // Mods/QDParty/dlls/main.dll
     }
+    static bool testing() { static const bool t = GetEnvironmentVariableW(L"QDPARTY_INI", nullptr, 0) > 0; return t; }
     static Settings load() {
         Settings s;
         std::ifstream in(file());
@@ -78,9 +79,12 @@ class QDParty final : public CppUserModBase {
     qdp::Game game;
     std::array<Teammate, qdp::kMaxPlayers> team;
     qdp::Session::State shown = qdp::Session::State::Idle;
-    double nextState = 0, nextReport = 0;
+    qdp::Enemies enemies;
+    double nextState = 0, nextReport = 0, nextEnemies = 0;
+    int hostEnemies = 0, killsShown = 0;
+    uint32_t testKilled = 0;
     std::string autoStart;
-    double testStepAt = 0;
+    double testStepAt = 0, describeAt = 0;
     bool broken = false;
 
     static double seconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -88,7 +92,7 @@ class QDParty final : public CppUserModBase {
 public:
     QDParty() {
         ModName = STR("QDParty");
-        ModVersion = STR("0.1.0");
+        ModVersion = STR("0.2.0");
         ModDescription = STR("Co-op for Queen's Domain");
         const Input::Handler::ModifierKeyArray ctrl{Input::ModifierKey::CONTROL};
         register_keydown_event(Input::Key::F5, ctrl, [this] { command = Host; });
@@ -132,7 +136,10 @@ private:
             shown = session.state();
             if (shown == S::Joined) log("joined the host");
             if (shown == S::Failed) log(session.error());
-            if (shown == S::Failed || shown == S::Idle) for (int i = 0; i < qdp::kMaxPlayers; ++i) forget(i);
+            if (shown == S::Failed || shown == S::Idle) {
+                for (int i = 0; i < qdp::kMaxPlayers; ++i) forget(i);
+                enemies.release();
+            }
         }
         if (shown != S::Hosting && shown != S::Joined) return;
         const auto me = game.localPlayer(now);
@@ -141,8 +148,20 @@ private:
             qdp::PlayerState s; s.level = me->level; s.pos = me->pos; s.vel = me->vel; s.yaw = me->yaw;
             session.send(s.encode(), false);
         }
+        if (me && shown == S::Hosting && now >= nextEnemies) {
+            nextEnemies = now + 1.0 / 15;
+            std::vector<qdp::Vec3> players{me->pos};
+            for (auto& t : team) { qdp::Interpolator::Sample s; if (t.level == me->level && now - t.heard < 5 && t.motion.sample(now, s)) players.push_back(s.pos); }
+            if (const auto dead = enemies.deaths(me->level); !dead.enemies.empty()) session.send(dead.encode(), true);
+            hostEnemies = 0;
+            for (const auto& b : enemies.report(now, me->level, players)) { hostEnemies += int(b.enemies.size()); session.send(b.encode(), false); }
+        }
+        if (me && shown == S::Joined) {
+            enemies.follow(now, me->level);
+            if (enemies.kills != killsShown) { killsShown = enemies.kills; log("an enemy died in the host's game: " + enemies.describe(enemies.lastKill)); }
+        }
         if (now >= nextReport) {
-            nextReport = now + 15;
+            nextReport = now + (Settings::testing() ? 5 : 30);
             auto at = [](qdp::Vec3 v) { return std::to_string(int(v.x)) + " " + std::to_string(int(v.y)) + " " + std::to_string(int(v.z)); };
             std::string line = "status: me " + (me ? at(me->pos) + " level " + std::to_string(me->level) : std::string("not in a level"));
             for (int i = 0; i < qdp::kMaxPlayers; ++i) {
@@ -150,13 +169,21 @@ private:
                 auto& t = team[static_cast<size_t>(i)];
                 if (now - t.heard < 5 && t.motion.sample(now, s)) line += "; player " + std::to_string(i + 1) + " " + at(s.pos) + " level " + std::to_string(t.level) + (t.body.shown() ? " shown" : " not shown") + " ping " + std::to_string(int(session.ping(i) * 1000)) + " ms";
             }
+            const auto& e = enemies.stats;
+            if (shown == S::Hosting) line += "; enemies sent " + std::to_string(hostEnemies);
+            else line += "; enemies from the host " + std::to_string(e.fromHost) + ", matched " + std::to_string(e.matched) + ", off by " + std::to_string(int(e.gap)) + " cm (when first matched " + std::to_string(int(e.firstGap)) + ")";
             log(line);
         }
         if (testStepAt == 0 && std::any_of(team.begin(), team.end(), [](const Teammate& t) { return t.body.shown(); })) {
             testStepAt = now + 5; // once a teammate is here, wait for the level to settle
         } else if (testStepAt > 0 && now > testStepAt) {
             testStepAt = -1;
-            if (const float d = Settings::load().testStep; d != 0) { game.stepForward(now, d); log("test: stepped forward"); }
+            if (const float d = Settings::load().testStep; d != 0) { game.skipIntro(now); game.stepForward(now, d); log("test: stepped forward"); testStepAt = -2; describeAt = now + 6; }
+        } else if (describeAt > 0 && now > describeAt) {
+            describeAt = 0;
+            game.describe(now, Settings::file().replace_extension(".classes.txt"));
+            log("test: described");
+            if (shown == S::Hosting && me) { testKilled = enemies.killNearest(me->pos); log("test: killed " + enemies.describe(testKilled)); }
         }
         for (auto& t : team) {
             qdp::Interpolator::Sample s;
@@ -186,7 +213,12 @@ private:
 
     void receive(int from, std::span<const uint8_t> d) {
         qdp::Reader r(d);
-        if (static_cast<qdp::Msg>(r.num<uint8_t>()) != qdp::Msg::PlayerState) return;
+        const auto type = static_cast<qdp::Msg>(r.num<uint8_t>());
+        if (type == qdp::Msg::Enemies && from == 0 && shown == qdp::Session::State::Joined) { // only the host may move enemies
+            if (const auto b = qdp::EnemyBatch::decode(r)) enemies.receive(*b, seconds());
+            return;
+        }
+        if (type != qdp::Msg::PlayerState) return;
         const auto s = qdp::PlayerState::decode(r);
         if (!s) return;
         auto& t = team[static_cast<size_t>(from)];

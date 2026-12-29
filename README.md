@@ -8,7 +8,7 @@ by MIZO-GAKI. QDCoop is closed source, so nothing here changes or includes its D
 |---|---|
 | [`docs/SECURITY_AUDIT.md`](docs/SECURITY_AUDIT.md) | Static security audit of QDCoop 0.24.0. **No sign of malware**; see the report for what it covered and its limits. |
 | [`docs/RE_NOTES.md`](docs/RE_NOTES.md) | How QDCoop picks enemy targets and copies enemy projectiles, and the bugs found. |
-| [`qdparty`](qdparty) | **Our own co-op mod**, written from scratch. Early: two games connect and see each other move. |
+| [`qdparty`](qdparty) | **Our own co-op mod**, written from scratch. Early: two games connect, see each other move, and share enemy positions and deaths. |
 | [`mods/QDTargetFix`](mods/QDTargetFix) | UE4SS Lua mod: enemy projectiles aim at the player their enemy is fighting, not always the host. |
 | [`tests/`](tests) | Runs QDTargetFix's logic against a stand-in for the UE4SS API (`lua tests/test_qdtargetfix.lua`). |
 | [`re/`](re) | Ghidra headless scripts and Python tools used for the analysis (pak listing and search, PE audit). |

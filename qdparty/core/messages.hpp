@@ -8,7 +8,7 @@ namespace qdp {
 constexpr float kWorldLimit = 4'000'000.f; // 40 km: anything further is a bad packet
 inline bool sane(Vec3 v) { return std::abs(v.x) < kWorldLimit && std::abs(v.y) < kWorldLimit && std::abs(v.z) < kWorldLimit; }
 
-enum class Msg : uint8_t { PlayerState = 1, ProjectileSpawn, ProjectileState, ProjectileEnd };
+enum class Msg : uint8_t { PlayerState = 1, ProjectileSpawn, ProjectileState, ProjectileEnd, Enemies };
 
 struct PlayerState {
     uint32_t level = 0; // hash of the level's name: players in different levels do not see each other
@@ -61,5 +61,32 @@ struct ProjectileEnd {
     uint32_t id = 0;
     Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::ProjectileEnd)); w.num(id); return w.out; }
     static std::optional<ProjectileEnd> decode(Reader& r) { ProjectileEnd e; e.id = r.num<uint32_t>(); if (!r.done()) return std::nullopt; return e; }
+};
+
+// Where the host's enemies are. An enemy is named by its spawner, which the level places alike in every game.
+struct EnemyBatch {
+    struct Enemy { uint32_t id = 0; Vec3 pos; float yaw = 0; bool dead = false; };
+    static constexpr size_t kMax = 55; // fits one packet
+    uint32_t level = 0;
+    std::vector<Enemy> enemies;
+    Bytes encode() const {
+        Writer w; w.num(static_cast<uint8_t>(Msg::Enemies)); w.num(level);
+        const size_t n = std::min(enemies.size(), kMax); w.num(static_cast<uint8_t>(n));
+        for (size_t i = 0; i < n; ++i) {
+            const auto& e = enemies[i];
+            w.num(e.id); w.vec(e.pos); w.num(static_cast<int16_t>(std::clamp(e.yaw, -180.f, 180.f) * 180.f)); w.num(static_cast<uint8_t>(e.dead));
+        }
+        return w.out;
+    }
+    static std::optional<EnemyBatch> decode(Reader& r) {
+        EnemyBatch b; b.level = r.num<uint32_t>(); const size_t n = r.num<uint8_t>();
+        if (!r.ok || n > kMax) return std::nullopt;
+        for (size_t i = 0; i < n; ++i) {
+            Enemy e; e.id = r.num<uint32_t>(); e.pos = r.vec(); e.yaw = r.num<int16_t>() / 180.f; e.dead = r.num<uint8_t>() != 0;
+            if (!r.ok || !sane(e.pos)) return std::nullopt;
+            b.enemies.push_back(e);
+        }
+        return r.done() ? std::optional(b) : std::nullopt;
+    }
 };
 } // namespace qdp

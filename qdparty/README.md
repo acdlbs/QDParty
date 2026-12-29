@@ -4,15 +4,17 @@ Our own co-op mod for Queen's Domain: a UE4SS 4.0.0 C++ mod, written from scratc
 for *what* a co-op mod for this game has to do (its README, and the behavior notes in
 [`docs/RE_NOTES.md`](../docs/RE_NOTES.md)). None of its code or files are used here.
 
-## Status: 0.1.0, an early base, not yet playable co-op
+## Status: 0.2.0, an early base, not yet playable co-op
 
 | | |
 |---|---|
 | Host and join by address and key, up to 4 players | works: tested with two copies of the game on one PC |
-| Teammates appear as a knight and move | position confirmed from both games' logs; no animation yet |
+| Teammates appear as a knight and move | works in a screenshot and both logs; no animation, and no helmet yet |
+| Enemies follow the host's | 66 of 66 near the start matched by spawner: about 60 cm apart before, 0 to 2 cm after. Place and facing only: no attack animations |
+| An enemy killed in the host's game dies in the others | works for a kill made by a test, not yet by a weapon |
 | Packet loss, reordering, junk packets, wrong key, full session, different game version | covered by the core tests |
 | Projectile correction, enemy target choice | written and tested in the core, **not connected to the game yet** |
-| Enemies, damage, loot, doors, saves, bosses, menus | not started |
+| Joined players hurting enemies, enemies fighting joined players, loot, doors, saves, bosses, menus | not started |
 
 Not tested: two real PCs, a real internet connection, more than two copies of the game.
 
@@ -48,7 +50,7 @@ For tests, `QDPARTY_INI` points a copy of the game at its own settings, which ma
 ## Roadmap
 
 1. **Teammates worth looking at**: walking and attack animation, the weapon in hand, name tags.
-2. **Enemies on the host's word**: the same enemies in every game, with place, health, attacks and death.
+2. **Enemies on the host's word**: place and death are done; health and attacks are next.
 3. **Enemies fight everyone**: a body the host's enemies can target, with `core/threat.hpp` choosing.
 4. **Projectiles**: aimed at the enemy's own target and corrected in flight (`ProjectileTrack`).
 5. Damage both ways, down and revive, checkpoints.

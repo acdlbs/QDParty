@@ -87,6 +87,12 @@ int main() {
         CHECK(ProjectileSpawn::allowedClass("/Game/Enemies/Queen/Queen_Orb_Projectile.Queen_Orb_Projectile_C"));
         CHECK(!ProjectileSpawn::allowedClass("/Script/Engine.Actor")); CHECK(!ProjectileSpawn::allowedClass("/Game/Enemies/../UI/Menu.Menu_C"));
     }
+    { // enemies
+        EnemyBatch b; b.level = 4; for (uint32_t i = 0; i < 60; ++i) b.enemies.push_back({i, {float(i), 2, 3}, -179.5f, i % 2 == 1});
+        auto d = b.encode(); CHECK(d.size() <= kMaxPayload); Reader r(d); r.num<uint8_t>(); auto o = EnemyBatch::decode(r);
+        CHECK(o && o->enemies.size() == EnemyBatch::kMax && o->enemies[7].pos.x == 7 && o->enemies[7].dead && !o->enemies[8].dead && std::abs(o->enemies[3].yaw + 179.5f) < 0.02f);
+        for (size_t i = 1; i < d.size(); i += 7) { Reader q(std::span(d).first(i)); q.num<uint8_t>(); CHECK(!EnemyBatch::decode(q)); }
+    }
     { // teammate movement
         Interpolator i; for (int k = 0; k <= 20; ++k) i.push({k * 0.05, {k * 10.f, 0, 0}, {200, 0, 0}, k % 2 ? -179.f : 179.f});
         Interpolator::Sample o; CHECK(i.sample(0.625, o) && std::abs(o.pos.x - 105) < 0.5f && std::abs(o.yaw) > 178.9f);
