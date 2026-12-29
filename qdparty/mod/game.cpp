@@ -108,10 +108,8 @@ void Game::skipIntro(double now) {
 void Game::describe(double now, const std::filesystem::path& to) {
     std::wofstream out(to);
     std::vector<UStruct*> done;
-    auto dump = [&](UObject* o) {
-        if (!o) return;
-        out << L"#### " << o->GetFullName() << L"\n";
-        for (UStruct* c = o->GetClassPrivate(); c; c = c->GetSuperStruct()) {
+    auto dumpClass = [&](UStruct* first) {
+        for (UStruct* c = first; c; c = c->GetSuperStruct()) {
             const auto name = c->GetFullName();
             if (name.find(STR("/Script/Engine")) != StringType::npos || name.find(STR("/Script/CoreUObject")) != StringType::npos) break;
             if (std::find(done.begin(), done.end(), c) != done.end()) continue;
@@ -125,6 +123,7 @@ void Game::describe(double now, const std::filesystem::path& to) {
             }
         }
     };
+    auto dump = [&](UObject* o) { if (o) { out << L"#### " << o->GetFullName() << L"\n"; dumpClass(o->GetClassPrivate()); } };
     dump(pawn(now));
     dump(controller.Get());
     std::vector<UObject*> all;
@@ -137,12 +136,27 @@ void Game::describe(double now, const std::filesystem::path& to) {
     if (!all.empty()) dump(all.front());
     all.clear(); UObjectGlobals::FindAllOf(STR("Enemy_Projectile_Base_C"), all);
     if (!all.empty()) dump(all.front());
+    out << L"-- where enemies are\n";
+    all.clear(); UObjectGlobals::FindAllOf(STR("EnemySpawner_C"), all);
+    for (auto* s : all) {
+        const auto v = toVec(static_cast<AActor*>(s)->K2_GetActorLocation());
+        UObject* data = objectProperty(s, STR("EnemyData"));
+        UObject* boss = objectProperty(s, STR("Boss Group DA"));
+        out << L"spawner " << (data ? data->GetName() : STR("none")) << L" " << int(v.x) << L" " << int(v.y) << L" " << int(v.z) << L" boss " << (boss ? boss->GetName() : STR("-")) << L"\n";
+    }
+    out << L"-- shot classes\n";
+    for (const auto* n : {STR("Shared/Enemy_Projectile_Base"), STR("Boner_00/Skeletons24/Mossy/Mossy_Arrow_Projectile"), STR("Boner_00/Skeletons24/Black/Mage/WitchBoner_Projectile"), STR("Crawler/Crawler_Fireball"), STR("Boner_00/Skeletons24/Black/Boner_Gun_LargeProjectile")}) {
+        const StringType name(n);
+        dumpClass(static_cast<UStruct*>(loadAsset((STR("/Game/Enemies/") + name + STR(".") + name.substr(name.rfind(STR('/')) + 1) + STR("_C")).c_str())));
+    }
     log(STR("test: classes written"));
 }
 
 void Game::moveTo(double now, Vec3 at) {
     if (AActor* p = pawn(now)) { FHitResult hit{}; p->K2_SetActorLocation(toUnreal(at), false, hit, true); }
 }
+
+void Game::setHealth(double now, float health) { if (AActor* p = pawn(now)) if (auto* h = p->GetValuePtrByPropertyNameInChain<float>(STR("Health"))) *h = health; }
 
 void Game::stepForward(double now, float distance) {
     AActor* p = pawn(now);
@@ -454,12 +468,32 @@ void Enemies::record(std::ostream& out, double at) {
     for (auto& [id, t] : tracks) if (t.driven) line(id, t.enemy.Get());
 }
 
+uint32_t Enemies::idOf(UObject* enemy) {
+    if (!enemy) return 0;
+    for (auto& [id, s] : seen) if (s.enemy.Get() == enemy) return id;
+    for (auto& [id, t] : tracks) if (t.driven && t.enemy.Get() == enemy) return id;
+    return 0;
+}
+UObject* Enemies::synced(uint32_t id) { const auto t = tracks.find(id); return t != tracks.end() && t->second.driven ? t->second.enemy.Get() : nullptr; }
+
 std::string Enemies::describe(uint32_t id) {
     const auto s = spawners.find(id);
     AActor* e = s == spawners.end() ? nullptr : managedEnemy(s->second);
     if (!e) return std::to_string(id) + " is gone";
     const auto n = e->GetName();
     return std::to_string(id) + " " + std::string(n.begin(), n.end()) + (flag(e, STR("bDead")) ? " dead" : " alive") + (hpOf(e) ? " hp " + std::to_string(int(*hpOf(e))) : "");
+}
+
+std::optional<Vec3> Enemies::home(Vec3 near_, const std::string& kind) {
+    std::optional<Vec3> best;
+    for (auto& [id, w] : spawners) {
+        UObject* s = w.Get();
+        UObject* data = s ? objectProperty(s, STR("EnemyData")) : nullptr;
+        if (!data || data->GetName().find(StringType(kind.begin(), kind.end())) == StringType::npos) continue;
+        const Vec3 at = toVec(static_cast<AActor*>(s)->K2_GetActorLocation());
+        if (at.length() > 1 && (!best || (at - near_).length() < (*best - near_).length())) best = at;
+    }
+    return best;
 }
 
 std::optional<Vec3> Enemies::nearest(Vec3 to) {
@@ -583,6 +617,142 @@ void Targeting::answer(UObject* asking, void* result) {
     if (UObject* t = targetFor(asking, shot)) { returned = t; ++(shot ? answeredForShots : answered); }
 }
 
+void Shots::start(bool host) {
+    stop();
+    hosting = host;
+    active = this;
+    if (hooked) return;
+    hooked = true;
+    Hook::FCallbackOptions o;
+    o.OwnerModName = STR("QDParty");
+    o.HookName = STR("ShotBegan");
+    static const FName began(STR("ReceiveBeginPlay"), FNAME_Add);
+    Hook::RegisterProcessEventPostCallback([](auto&, UObject* self, UFunction* f, void*) {
+        if (active && !active->making && f && f->GetNamePrivate() == began) active->begin(self);
+    }, o);
+}
+
+void Shots::stop() {
+    for (auto& [id, c] : copies) if (auto* a = static_cast<AActor*>(c.actor.Get())) a->K2_DestroyActor();
+    copies.clear(); begun.clear(); flying.clear(); struck.clear();
+    active = nullptr;
+}
+
+void Shots::begin(UObject* o) {
+    if (!o->IsA(actorClass())) return;
+    static UClass* base = nullptr; // loaded together with the first enemy that shoots
+    if (!base) base = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Game/Enemies/Shared/Enemy_Projectile_Base.Enemy_Projectile_Base_C"));
+    if (base && o->GetClassPrivate()->IsChildOf(base)) begun.push_back(FWeakObjectPtr(o));
+}
+
+namespace {
+struct F3 { float x, y, z; };
+Vec3 shotVelocity(UObject* shot) {
+    UObject* m = objectProperty(shot, STR("ProjectileMovement"));
+    const auto* v = m ? m->GetValuePtrByPropertyNameInChain<F3>(STR("Velocity")) : nullptr;
+    return v ? Vec3{v->x, v->y, v->z} : Vec3{};
+}
+FRotator along(Vec3 v) {
+    const float deg = 57.29578f;
+    return FRotator(std::atan2(v.z, std::sqrt(v.x * v.x + v.y * v.y)) * deg, std::atan2(v.y, v.x) * deg, 0);
+}
+}
+
+Shots::Report Shots::report(double now, uint32_t level, Enemies& enemies) {
+    Report out;
+    std::erase_if(struck, [&](auto& s) { return now - s.second > 0.1; });
+    for (auto& w : begun) if (UObject* o = w.Get()) {
+        Shot s; s.actor = w; s.id = nextId++; s.pos = toVec(static_cast<AActor*>(o)->K2_GetActorLocation()); s.vel = shotVelocity(o);
+        ShotSpawn m; m.sent = now; m.id = s.id; m.level = level; m.pos = s.pos; m.vel = s.vel; m.cls = pathOf(o->GetClassPrivate());
+        bool shot = false;
+        m.enemy = enemies.idOf(enemyBehind(o, shot));
+        if (!ShotSpawn::allowedClass(m.cls)) continue;
+        out.began.push_back(m); flying.push_back(s); ++count;
+    }
+    begun.clear();
+    const bool send = now >= nextStates;
+    if (send) nextStates = now + 1.0 / 30;
+    std::erase_if(flying, [&](Shot& s) {
+        UObject* o = s.actor.Get();
+        const bool hit = o && flag(o, STR("AlreadyHit"));
+        if (o && !hit) { s.pos = toVec(static_cast<AActor*>(o)->K2_GetActorLocation()); s.vel = shotVelocity(o); }
+        if (!o || hit) { struck.push_back({s.pos, now}); out.ended.push_back({now, s.id}); return true; }
+        if (send) {
+            if (out.states.empty() || out.states.back().shots.size() == ShotStates::kMax) { out.states.emplace_back(); out.states.back().sent = now; }
+            out.states.back().shots.push_back({s.id, s.pos, s.vel});
+        }
+        return false;
+    });
+    return out;
+}
+
+bool Shots::struckNear(Vec3 body) const { return std::any_of(struck.begin(), struck.end(), [&](auto& s) { return (s.first - body).length() < 300; }); }
+void Shots::receive(const ShotSpawn& s) { if (copies.size() < 300) { auto& c = copies[s.id]; c.spawn = s; c.motion.push({s.sent, s.pos, s.vel, 0}); } }
+void Shots::receive(const ShotStates& b) { for (const auto& s : b.shots) if (const auto c = copies.find(s.id); c != copies.end()) c->second.motion.push({b.sent, s.pos, s.vel, 0}); }
+void Shots::receive(const ShotEnd& e) { if (const auto c = copies.find(e.id); c != copies.end()) c->second.end = e.sent; }
+
+void Shots::follow(Game& game, double now, double show, uint32_t level, Enemies& enemies) {
+    // What this game's own copy of a synced enemy fires on its own would be a second shot.
+    for (auto& w : begun) if (UObject* o = w.Get()) { bool shot = false; if (enemies.idOf(enemyBehind(o, shot))) { static_cast<AActor*>(o)->K2_DestroyActor(); ++removed; } }
+    begun.clear();
+    for (auto it = copies.begin(); it != copies.end();) {
+        Copy& c = it->second;
+        if (c.spawn.level != level || show - c.spawn.sent > 60) { if (auto* a = static_cast<AActor*>(c.actor.Get())) a->K2_DestroyActor(); it = copies.erase(it); continue; }
+        if (c.spawn.sent > show) { ++it; continue; }
+        if (!c.made) {
+            c.made = true;
+            UObject* cls = show - c.spawn.sent < 1 ? loadAsset(StringType(c.spawn.cls.begin(), c.spawn.cls.end()).c_str()) : nullptr;
+            AActor* world = game.pawn(now);
+            static UClass* base = nullptr;
+            if (!base) base = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Game/Enemies/Shared/Enemy_Projectile_Base.Enemy_Projectile_Base_C"));
+            if (cls && world && base && cls->IsA(UClass::StaticClass()) && static_cast<UClass*>(cls)->IsChildOf(base)) {
+                struct alignas(16) Transform { float rotation[4], position[4], scale[4]; };
+                const float half = std::atan2(c.spawn.vel.y, c.spawn.vel.x) / 2;
+                const Transform at{{0, 0, std::sin(half), std::cos(half)}, {c.spawn.pos.x, c.spawn.pos.y, c.spawn.pos.z, 0}, {1, 1, 1, 0}};
+                UObject* statics = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Engine.Default__GameplayStatics"));
+                making = true;
+                Call begin(statics, STR("BeginDeferredActorSpawnFromClass"));
+                begin.set(STR("WorldContextObject"), static_cast<UObject*>(world)).set(STR("ActorClass"), cls).set(STR("SpawnTransform"), at).set(STR("CollisionHandlingOverride"), uint8_t{1}).set(STR("Owner"), enemies.synced(c.spawn.enemy));
+                AActor* a = begin.run() ? begin.get<AActor*>(STR("ReturnValue")) : nullptr;
+                if (a) {
+                    Call(statics, STR("FinishSpawningActor")).set(STR("Actor"), a).set(STR("SpawnTransform"), at).run();
+                    Call(objectProperty(a, STR("ProjectileMovement")), STR("SetComponentTickEnabled")).set(STR("bEnabled"), false).run();
+                    c.actor = FWeakObjectPtr(a); ++count;
+                }
+                making = false;
+            }
+            if (!c.actor.Get()) ++failed;
+        }
+        auto* a = static_cast<AActor*>(c.actor.Get());
+        if (!a || flag(a, STR("AlreadyHit"))) { it = copies.erase(it); continue; } // hit something here
+        Interpolator::Sample s;
+        const bool over = c.end > 0 && show >= c.end;
+        if (c.motion.sample(over ? c.end : show, s)) {
+            FHitResult hit{};
+            const Vec3 way = s.vel.length() > 1 ? s.vel : c.spawn.vel;
+            a->K2_SetActorLocationAndRotation(toUnreal(s.pos), along(way), false, hit, true);
+            if (over) {
+                // The host's hit a wall, or another player. Fly on: here it meets that wall itself, or, if it was
+                // this player and they were out of its way, goes past.
+                if (UObject* m = objectProperty(a, STR("ProjectileMovement"))) {
+                    if (auto* v = m->GetValuePtrByPropertyNameInChain<F3>(STR("Velocity"))) *v = {way.x, way.y, way.z};
+                    Call(m, STR("SetComponentTickEnabled")).set(STR("bEnabled"), true).run();
+                }
+                it = copies.erase(it);
+                continue;
+            }
+        }
+        ++it;
+    }
+}
+
+void Shots::record(std::ostream& out, double at) const {
+    auto line = [&](uint32_t id, UObject* o) { if (o) { const Vec3 v = toVec(static_cast<AActor*>(o)->K2_GetActorLocation()); out << std::format("{:.4f},{},{:.1f},{:.1f},{:.1f}\n", at, id, v.x, v.y, v.z); } };
+    for (auto& s : flying) line(s.id, s.actor.Get());
+    for (auto& [id, c] : copies) line(id, c.actor.Get());
+}
+
+
 void Targeting::hook() {
     if (hooked) return;
     hooked = true;
@@ -634,7 +804,7 @@ void Targeting::update(Game& game, double now, const std::array<Player, kMaxPlay
         if (auto* h = body->GetValuePtrByPropertyNameInChain<float>(STR("Health"))) {
             // Only a gauge of the damage done. It must never run out: the game would take the body's death for the
             // host's own and end the host's game.
-            if (given[i] > 0 && *h < given[i] - 0.01f && onHurt) onHurt(static_cast<int>(i), given[i] - *h);
+            if (given[i] > 0 && *h < given[i] - 0.01f && onHurt && !(byShot && byShot(players[i].pos))) onHurt(static_cast<int>(i), given[i] - *h);
             *h = given[i] = kBodyHealth;
         }
         body->K2_SetActorLocationAndRotation(toUnreal(players[i].pos), facing(players[i].yaw), false, hit, true);

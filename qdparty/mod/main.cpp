@@ -20,7 +20,9 @@ StringType wide(const std::string& s) { return StringType(s.begin(), s.end()); }
 
 struct Settings {
     std::string name = "Player", address, key, autoStart, testLevel;
-    float testStep = 0;
+    std::string testEnemy;
+    float testBeside = 250, testHealth = 0;
+    float testStep = 0, testLag = 0, testJitter = 0, testLoss = 0;
     int testHits = 0;
     bool testKill = false, testVisit = false, testNoTargets = false;
     uint16_t port = 27800;
@@ -53,6 +55,12 @@ struct Settings {
             if (k == "TestNoTargets") s.testNoTargets = v == "1";
             if (k == "TestVisit") s.testVisit = v == "1";
             if (k == "TestLevel") s.testLevel = v;
+            if (k == "TestLag") s.testLag = static_cast<float>(std::atof(v.c_str())); // milliseconds each way
+            if (k == "TestJitter") s.testJitter = static_cast<float>(std::atof(v.c_str()));
+            if (k == "TestLoss") s.testLoss = static_cast<float>(std::atof(v.c_str())); // percent
+            if (k == "TestEnemy") s.testEnemy = v;
+            if (k == "TestHealth") s.testHealth = static_cast<float>(std::atof(v.c_str()));
+            if (k == "TestBeside") s.testBeside = static_cast<float>(std::atof(v.c_str()));
             if (k == "TestStep") s.testStep = static_cast<float>(std::atof(v.c_str()));
             if (k == "Port") { const int p = std::atoi(v.c_str()); if (p > 0 && p < 65536) s.port = static_cast<uint16_t>(p); }
         }
@@ -81,12 +89,14 @@ class QDParty final : public CppUserModBase {
 
     std::atomic<int> command{None}; // keys arrive on UE4SS's thread, everything else runs on the game's
     qdp::UdpSocket socket;
-    qdp::Session session{socket};
+    qdp::BadConnection connection{socket}; // plain, unless a test asks for lag
+    qdp::Session session{connection};
     qdp::Game game;
     std::array<Teammate, qdp::kMaxPlayers> team;
     qdp::Session::State shown = qdp::Session::State::Idle;
     qdp::Enemies enemies;
     qdp::Targeting targeting;
+    qdp::Shots shots;
     double nextChoice = 0;
     double nextState = 0, nextReport = 0, nextEnemies = 0;
     float hurtSent = 0, hurtTaken = 0;
@@ -115,6 +125,7 @@ public:
         session.random = qdp::secureRandom;
         session.onJoin = [](int p, const std::string& n) { log(n + " is player " + std::to_string(p + 1)); };
         session.onLeave = [this](int p) { log("player " + std::to_string(p + 1) + " left"); forget(p); };
+        targeting.byShot = [this](qdp::Vec3 body) { return shots.struckNear(body); };
         targeting.onHurt = [this](int p, float amount) {
             hurtSent += amount;
             session.send(qdp::Hurt{amount}.encode(), true, p);
@@ -155,6 +166,7 @@ private:
         }
         if (const int c = command.exchange(None)) run(c, now);
         session.update(now);
+        connection.flush();
         using S = qdp::Session::State;
         if (session.state() != shown) {
             shown = session.state();
@@ -164,7 +176,8 @@ private:
                 for (int i = 0; i < qdp::kMaxPlayers; ++i) forget(i);
                 enemies.release();
                 targeting.stop();
-            }
+                shots.stop();
+            } else if (shown == S::Hosting || shown == S::Joined) shots.start(shown == S::Hosting);
         }
         if (shown != S::Hosting && shown != S::Joined) return;
         const auto me = game.localPlayer(now);
@@ -187,6 +200,12 @@ private:
             if (Settings::testing()) { static std::ofstream anims(Settings::file().replace_extension(".anims.txt"), std::ios::trunc); anims << a.id << " " << a.position << " " << a.montage << "\n"; }
         }
         if (me && shown == S::Hosting) {
+            const auto r = shots.report(now, me->level, enemies);
+            for (const auto& s : r.began) { session.send(s.encode(), true); if (Settings::testing()) log("test: shot " + s.cls); }
+            for (const auto& s : r.states) session.send(s.encode(), false);
+            for (const auto& s : r.ended) session.send(s.encode(), true);
+        }
+        if (me && shown == S::Hosting) {
             std::array<qdp::Targeting::Player, qdp::kMaxPlayers> players;
             players[0] = {true, me->pos, me->yaw, me->health};
             for (size_t i = 1; i < players.size(); ++i) {
@@ -200,6 +219,7 @@ private:
         }
         if (me && shown == S::Joined) {
             enemies.follow(now, me->level);
+            shots.follow(game, now, enemies.showing(), me->level, enemies);
             if (enemies.kills != killsShown) { killsShown = enemies.kills; log("an enemy died in the host's game: " + enemies.describe(enemies.lastKill)); }
         }
         if (testHits > 0 && me && now >= nextTestHit) {
@@ -211,6 +231,9 @@ private:
             nextRecord = now + 1.0 / 30;
             static std::ofstream csv(Settings::file().replace_extension(".csv"), std::ios::trunc);
             if (me) csv << std::format("{:.4f},0,{:.1f},{:.1f},{:.1f}\n", shown == S::Hosting ? now : enemies.showing(), me->pos.x, me->pos.y, me->pos.z);
+            static std::ofstream shotsCsv(Settings::file().replace_extension(".shots.csv"), std::ios::trunc);
+            shots.record(shotsCsv, shown == S::Hosting ? now : enemies.showing());
+            shotsCsv.flush();
             enemies.record(csv, shown == S::Hosting ? now : enemies.showing());
         }
         if (now >= nextReport) {
@@ -225,6 +248,7 @@ private:
             const auto& e = enemies.stats;
             if (shown == S::Hosting) line += "; enemies sent " + std::to_string(hostEnemies) + "; " + targeting.status() + ", animations sent " + std::to_string(enemies.animsSent) + ", damage passed on " + std::to_string(int(hurtSent));
             else line += "; enemies from the host " + std::to_string(e.fromHost) + ", matched " + std::to_string(e.matched) + ", off by " + std::to_string(int(e.gap)) + " cm (when first matched " + std::to_string(int(e.firstGap)) + "), animations " + std::to_string(enemies.animsPlayed) + " played " + std::to_string(enemies.animsFailed) + " failed, my health " + std::to_string(me ? int(me->health) : 0) + ", damage taken from the host " + std::to_string(int(hurtTaken));
+            line += std::format("; shots {}, failed {}, own ones removed {}", shots.count, shots.failed, shots.removed);
             line += std::format("; mod {:.2f} ms a frame, longest {:.1f}; {:.0f} frames a second, longest frame {:.0f} ms", frames ? spent / frames * 1000 : 0, longest * 1000, frames / std::max(0.001, now - countedFrom), longestFrame * 1000);
             spent = longest = longestFrame = 0; frames = 0; countedFrom = now;
             log(line);
@@ -240,8 +264,12 @@ private:
             game.describe(now, Settings::file().replace_extension(".classes.txt"));
             log("test: described");
             if (shown == S::Joined) testHits = Settings::load().testHits;
+            if (const float h = Settings::load().testHealth; h > 0) game.setHealth(now, h);
             if (me && Settings::load().testVisit) { // stand beside an enemy, far from the host
-                if (const auto e = enemies.nearest(me->pos)) { game.moveTo(now, *e + qdp::Vec3{250, 0, 60}); log("test: went to an enemy"); }
+                const auto kind = Settings::load().testEnemy;
+                const auto beside = Settings::load().testBeside;
+                if (const auto h = kind.empty() ? std::nullopt : enemies.home(me->pos, kind)) { game.moveTo(now, *h + qdp::Vec3{beside, 0, 120}); log("test: went to an enemy (" + kind + ")"); }
+                else if (const auto e = enemies.nearest(me->pos)) { game.moveTo(now, *e + qdp::Vec3{250, 0, 60}); log("test: went to an enemy"); }
             }
             if (shown == S::Hosting && me && Settings::load().testKill) { testKilled = enemies.killNearest(me->pos); log("test: killed " + enemies.describe(testKilled)); }
         }
@@ -259,6 +287,7 @@ private:
         if (c == Leave) { log("left the session"); return; }
         if (c == Host) {
             if (config.key.empty()) config.key = newKey();
+            connection.clock = seconds; connection.lag = s.testLag / 1000; connection.jitter = s.testJitter / 1000; connection.loss = s.testLoss / 100;
             if (!socket.open(s.port)) return log("UDP port " + std::to_string(s.port) + " is in use");
             session.host(config);
             log("hosting on UDP port " + std::to_string(s.port) + ", join key " + config.key);
@@ -266,6 +295,7 @@ private:
         }
         const auto at = qdp::parseEndpoint(s.address, 27800);
         if (!at || s.key.empty()) return log("set Address and Key in qdparty.ini first");
+        connection.clock = seconds; connection.lag = s.testLag / 1000; connection.jitter = s.testJitter / 1000; connection.loss = s.testLoss / 100;
         if (!socket.open(0)) return log("no UDP port could be opened");
         session.join(config, *at, now);
         log("joining " + s.address);
@@ -277,6 +307,11 @@ private:
         if (type == qdp::Msg::Enemies && from == 0 && shown == qdp::Session::State::Joined) { // only the host may move enemies
             if (const auto b = qdp::EnemyBatch::decode(r)) enemies.receive(*b, seconds());
             return;
+        }
+        if (from == 0 && shown == qdp::Session::State::Joined) {
+            if (type == qdp::Msg::ShotSpawn) { if (const auto s = qdp::ShotSpawn::decode(r)) shots.receive(*s); return; }
+            if (type == qdp::Msg::ShotStates) { if (const auto s = qdp::ShotStates::decode(r)) shots.receive(*s); return; }
+            if (type == qdp::Msg::ShotEnd) { if (const auto s = qdp::ShotEnd::decode(r)) shots.receive(*s); return; }
         }
         if (type == qdp::Msg::EnemyAnim && from == 0 && shown == qdp::Session::State::Joined) {
             if (const auto a = qdp::EnemyAnim::decode(r)) enemies.receive(*a);

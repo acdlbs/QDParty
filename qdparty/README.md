@@ -19,8 +19,7 @@ for *what* a co-op mod for this game has to do (its README, and the behavior not
 | Enemies are in the same place in both games | compared with the host at the same moment, two copies on one PC, about 80 enemies: within 30 m of a player 99 % of samples within 10 cm, worst 31 cm; at any distance 99 % within 25 cm, worst 79 cm. Joined games show the host about 0.1-0.2 s late |
 | Enemy attack animations in joined games | played at the moment they belong to; no failures in the test log, not yet judged by eye |
 | No hitches from the mod | 1-2 ms a frame; longest frame 17 ms at 110-140 frames a second |
-| Enemy shots aimed at the right player | the code is in, but no shooting enemy has been tested |
-| Projectile correction in flight | written and tested in the core, **not connected to the game yet** |
+| Enemy shots | 8 arrows from a Mossy Archer flew at player 2, and player 2's copies were within 1 cm of the host's path at the same moment. Whether a shot hits is decided in the game of the player it hits; that an arrow really hurts player 2 is not confirmed yet. Lasers, ground waves and boss attacks are not covered |
 | Down and revive, loot, doors, saves, bosses, menus | not started |
 
 Not tested: two real PCs, a real internet connection, more than two copies of the game.
@@ -59,7 +58,7 @@ For tests, `QDPARTY_INI` points a copy of the game at its own settings, which ma
 1. **Teammates worth looking at**: walking and attack animation, the weapon in hand, name tags.
 2. **Enemies on the host's word**: place, health, death and animations are done.
 3. **Enemies fight everyone**: done for melee. The sight range is a guessed 30 m; bosses are untested.
-4. **Projectiles**: aimed at the enemy's own target and corrected in flight (`ProjectileTrack`).
+4. **Projectiles**: done for shots built on the game's `Enemy_Projectile_Base`; lasers and ground waves are next.
 5. Down and revive; checkpoints.
 6. Doors, lifts, pickups, shared loot; co-op saves kept apart from solo saves.
 7. Bosses, cutscenes, conversations; a menu; Steam invites.

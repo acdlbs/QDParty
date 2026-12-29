@@ -84,8 +84,8 @@ int main() {
         Reader r(b); CHECK(r.num<uint8_t>() == 1); auto t = PlayerState::decode(r); CHECK(t && t->pos.y == 2 && t->yaw == 90 && t->health == 50);
         for (size_t i = 1; i < b.size(); ++i) { Reader q(std::span(b).first(i)); q.num<uint8_t>(); CHECK(!PlayerState::decode(q)); }
         s.pos.x = NAN; b = s.encode(); Reader r2(b); r2.num<uint8_t>(); CHECK(!PlayerState::decode(r2));
-        CHECK(ProjectileSpawn::allowedClass("/Game/Enemies/Queen/Queen_Orb_Projectile.Queen_Orb_Projectile_C"));
-        CHECK(!ProjectileSpawn::allowedClass("/Script/Engine.Actor")); CHECK(!ProjectileSpawn::allowedClass("/Game/Enemies/../UI/Menu.Menu_C"));
+        CHECK(ShotSpawn::allowedClass("/Game/Enemies/Queen/Queen_Orb_Projectile.Queen_Orb_Projectile_C"));
+        CHECK(!ShotSpawn::allowedClass("/Script/Engine.Actor")); CHECK(!ShotSpawn::allowedClass("/Game/Enemies/../UI/Menu.Menu_C"));
     }
     { // enemies
         EnemyBatch b; b.level = 4; for (uint32_t i = 0; i < 60; ++i) b.enemies.push_back({i, {float(i), 2, 3}, -179.5f, i % 2 == 1, i * 2.f});
@@ -128,16 +128,24 @@ int main() {
         std::printf("bad connection, unevenness per frame: by arrival %.2f cm, by sender's clock %.2f cm; furthest from the true path %.1f cm; shown %.0f ms late\n", offA / frames, offS / frames, worst, (58 + 1000 - prev) * 1000);
         CHECK(offS < offA / 3); CHECK(worst < 25); CHECK(back <= 0);
     }
-    { // a homing shot: corrected 10 times a second it stays close; uncorrected (what QDCoop does) it does not
-        Vec3 pos{0, 0, 0}, vel{800, 0, 0}, target{3000, 2500, 0}; const float dt = 1 / 60.f; const double oneWay = 0.06;
-        ProjectileTrack fixed(pos, vel, oneWay), blind(pos, vel, oneWay); float worstFixed = 0, worstBlind = 0; std::deque<std::pair<Vec3, Vec3>> history;
-        for (int f = 0; f < 200; ++f) {
-            const Vec3 to = target - pos; const Vec3 want = to * (800.f / to.length()); vel = vel + (want - vel) * (2.f * dt); pos = pos + vel * dt; history.push_back({pos, vel});
-            if (f % 6 == 0 && f >= 4) { auto [p, v] = history[history.size() - 5]; fixed.correct(p, v, oneWay); }
-            worstFixed = std::max(worstFixed, (fixed.step(dt) - pos).length()); worstBlind = std::max(worstBlind, (blind.step(dt) - pos).length());
+    { // shots
+        ShotSpawn s{2.5, 7, 9, 11, "/Game/Enemies/Shared/A.A_C", {1, 2, 3}, {4, 5, 6}}; auto d = s.encode(); Reader r(d); r.num<uint8_t>(); auto o = ShotSpawn::decode(r);
+        CHECK(o && o->sent == 2.5 && o->enemy == 11 && o->vel.z == 6);
+        ShotStates b; b.sent = 3; for (uint32_t k = 0; k < ShotStates::kMax; ++k) b.shots.push_back({k, {float(k), 0, 0}, {}}); auto e = b.encode(); Reader q(e); q.num<uint8_t>(); auto u = ShotStates::decode(q);
+        CHECK(u && u->shots.size() == ShotStates::kMax && u->shots[9].pos.x == 9 && e.size() < 1200);
+    }
+    { // a homing shot over a connection of 40-130 ms with 5 % lost, shown in the host's time: on its path all the way
+        std::mt19937 rng(9); std::uniform_real_distribution<> u(0, 1); struct P { double due, sent; Vec3 pos, vel; }; std::vector<P> net; std::vector<Vec3> truth;
+        Vec3 pos{0, 0, 0}, vel{800, 0, 0}, target{3000, 2500, 0}; const float dt = 1 / 120.f;
+        for (int f = 0; f < 480; ++f) { const Vec3 to = target - pos; vel = vel + (to * (800.f / to.length()) - vel) * (2.f * dt); if (f % 4 == 0 && u(rng) > .05) net.push_back({f * dt + .04 + u(rng) * .09, f * dt, pos, vel}); truth.push_back(pos); pos = pos + vel * dt; }
+        std::sort(net.begin(), net.end(), [](auto& x, auto& y) { return x.due < y.due; });
+        Interpolator way; RemoteClock clock(1.0 / 30); size_t n = 0; float worst = 0;
+        for (double now = 0; now < 3.9; now += 1 / 144.) {
+            for (; n < net.size() && net[n].due <= now; ++n) { clock.heard(net[n].sent, now); way.push({net[n].sent, net[n].pos, net[n].vel, 0}); }
+            Interpolator::Sample s; const double t = clock.show(now);
+            if (now > 1 && t > 0 && way.sample(t, s)) worst = std::max(worst, (s.pos - truth[static_cast<size_t>(std::min(479., t / dt))]).length());
         }
-        std::printf("homing shot, furthest from the host's: corrected %.0f cm, uncorrected %.0f cm\n", worstFixed, worstBlind);
-        CHECK(worstFixed < 100); CHECK(worstBlind > 500);
+        std::printf("homing shot, furthest from the host's path at the moment shown: %.0f cm\n", worst); CHECK(worst < 30);
     }
     { // enemy targeting
         using C = std::array<Candidate, 4>; Threat t;

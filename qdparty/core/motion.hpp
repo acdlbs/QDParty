@@ -74,28 +74,4 @@ private:
     }
     std::deque<Sample> q;
 };
-
-// Keeps a copy of a projectile on the host's path: flies ahead by its velocity, and blends in each correction.
-class ProjectileTrack {
-public:
-    ProjectileTrack() = default;
-    ProjectileTrack(Vec3 pos, Vec3 vel, double oneWay) : p(pos + vel * lead(oneWay)), v(vel) {}
-    void correct(Vec3 pos, Vec3 vel, double oneWay) {
-        const Vec3 truth = pos + vel * lead(oneWay);
-        v = vel;
-        error = truth - p;
-        if (error.length() > 600.f) { p = truth; error = {}; } // 6 m off: smoothing would only look wrong for longer
-    }
-    Vec3 step(float dt) {
-        const Vec3 fix = error * (1.f - std::exp(-12.f * dt));
-        p = p + v * dt + fix;
-        error = error - fix;
-        return p;
-    }
-    Vec3 position() const { return p; }
-    Vec3 velocity() const { return v; }
-private:
-    static float lead(double oneWay) { return static_cast<float>(std::clamp(oneWay, 0.0, 0.25)); }
-    Vec3 p, v, error;
-};
 } // namespace qdp

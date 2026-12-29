@@ -24,7 +24,8 @@ public:
     void openLevel(double now, const std::string& name); // for tests
     void skipIntro(double now);                              // for tests
     void describe(double now, const std::filesystem::path& to); // for tests: the game classes the mod works with
-    void moveTo(double now, Vec3 at);                        // for tests
+    void moveTo(double now, Vec3 at);
+    void setHealth(double now, float health); // for tests                        // for tests
     void stepForward(double now, float distance);            // for tests
     static std::string build();                         // identifies the game version
 private:
@@ -32,6 +33,7 @@ private:
     double nextSearch = 0;
     friend class TeammateBody;
     friend class Targeting;
+    friend class Shots;
     RC::Unreal::AActor* pawn(double now);
 };
 
@@ -63,9 +65,12 @@ public:
     void scan(uint32_t level);                      // every frame: looks through a few of the game's objects
     std::vector<RC::Unreal::UObject*> all();        // every enemy known
     void release();                                                                               // gives the enemies back to this game's AI
+    uint32_t idOf(RC::Unreal::UObject* enemy);                 // 0 if it is not synced
+    RC::Unreal::UObject* synced(uint32_t id);                  // joined: the enemy that follows the host's
     std::string describe(uint32_t id);  // for tests
     void record(std::ostream& out, double at);  // for tests: where every synced enemy really is
     std::optional<Vec3> nearest(Vec3 to); // for tests
+    std::optional<Vec3> home(Vec3 near_, const std::string& kind); // for tests: where such an enemy lives
     uint32_t hurtNearest(Vec3 to, float amount); // for tests
     uint32_t killNearest(Vec3 to);      // for tests
     int kills = 0; uint32_t lastKill = 0; // enemies that died here because they died in the host's game
@@ -89,10 +94,43 @@ private:
 
 // Host only: makes enemies fight every player. Each teammate gets an unseen player body for enemies to aim at,
 // and the game's questions "who do I fight?" and "where is the player?" are answered per enemy.
+// Enemy shots. The host's fly as the game made them. In a joined game a copy of the same class follows the same path,
+// shown together with the enemy that fired it, and uses the game's own hit check on that player: whether a shot hits
+// you is decided by what you saw. The host therefore ignores what shots do to teammates' bodies.
+class Shots {
+public:
+    ~Shots() { if (active == this) active = nullptr; }
+    void start(bool host);
+    void stop();
+    struct Report { std::vector<ShotSpawn> began; std::vector<ShotStates> states; std::vector<ShotEnd> ended; };
+    Report report(double now, uint32_t level, Enemies& enemies);    // host, every frame
+    bool struckNear(Vec3 body) const;                               // host: did a shot just hit here?
+    void receive(const ShotSpawn& s);                               // joined
+    void receive(const ShotStates& s);
+    void receive(const ShotEnd& e);
+    void follow(Game& game, double now, double show, uint32_t level, Enemies& enemies); // joined, every frame
+    void record(std::ostream& out, double at) const;                // for tests
+    int count = 0, failed = 0, removed = 0;
+    float worst = 0;
+private:
+    struct Shot { RC::Unreal::FWeakObjectPtr actor; uint32_t id = 0; Vec3 pos, vel; };
+    struct Copy { ShotSpawn spawn; Interpolator motion; double end = 0; bool made = false; RC::Unreal::FWeakObjectPtr actor; };
+    static inline Shots* active = nullptr;
+    bool hosting = false, making = false, hooked = false;
+    std::vector<RC::Unreal::FWeakObjectPtr> begun;
+    std::vector<Shot> flying;
+    std::vector<std::pair<Vec3, double>> struck;
+    std::map<uint32_t, Copy> copies;
+    uint32_t nextId = 1;
+    double nextStates = 0;
+    void begin(RC::Unreal::UObject* o);
+};
+
 class Targeting {
 public:
     ~Targeting() { active = nullptr; }
     struct Player { bool present = false; Vec3 pos; float yaw = 0, health = 0; };
+    std::function<bool(Vec3 body)> byShot; // was a body just hurt by a shot? Then that player's own game decides.
     std::function<void(int player, float amount)> onHurt; // an enemy hurt a teammate's body
     void update(Game& game, double now, const std::array<Player, kMaxPlayers>& players, Enemies* choose); // [0] is the host
     void hit(RC::Unreal::UObject* enemy, int player, float share, double now);

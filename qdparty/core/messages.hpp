@@ -8,7 +8,7 @@ namespace qdp {
 constexpr float kWorldLimit = 4'000'000.f; // 40 km: anything further is a bad packet
 inline bool sane(Vec3 v) { return std::abs(v.x) < kWorldLimit && std::abs(v.y) < kWorldLimit && std::abs(v.z) < kWorldLimit; }
 
-enum class Msg : uint8_t { PlayerState = 1, ProjectileSpawn, ProjectileState, ProjectileEnd, Enemies, Hurt, EnemyHit, EnemyAnim };
+enum class Msg : uint8_t { PlayerState = 1, ShotSpawn, ShotStates, ShotEnd, Enemies, Hurt, EnemyHit, EnemyAnim };
 
 struct PlayerState {
     double sent = 0;    // the sender's clock
@@ -27,12 +27,13 @@ struct PlayerState {
     }
 };
 
-struct ProjectileSpawn {
-    uint32_t id = 0, level = 0;
+struct ShotSpawn {
+    double sent = 0;
+    uint32_t id = 0, level = 0, enemy = 0; // enemy: whose shot it is, 0 if unknown
     std::string cls; // Blueprint class path; must be a game enemy projectile
     Vec3 pos, vel;
     Bytes encode() const {
-        Writer w; w.num(static_cast<uint8_t>(Msg::ProjectileSpawn)); w.num(id); w.num(level); w.str(cls, 200); w.vec(pos); w.vec(vel);
+        Writer w; w.num(static_cast<uint8_t>(Msg::ShotSpawn)); w.num(sent); w.num(id); w.num(level); w.num(enemy); w.str(cls, 200); w.vec(pos); w.vec(vel);
         return w.out;
     }
     static bool allowedClass(const std::string& c) {
@@ -40,28 +41,33 @@ struct ProjectileSpawn {
         return c.starts_with("/Game/Enemies/") && c.ends_with("_C") && c.find("..") == std::string::npos &&
                std::all_of(c.begin(), c.end(), [](unsigned char ch) { return std::isalnum(ch) || ch == '/' || ch == '_' || ch == '.' || ch == '-'; });
     }
-    static std::optional<ProjectileSpawn> decode(Reader& r) {
-        ProjectileSpawn s; s.id = r.num<uint32_t>(); s.level = r.num<uint32_t>(); s.cls = r.str(200); s.pos = r.vec(); s.vel = r.vec();
+    static std::optional<ShotSpawn> decode(Reader& r) {
+        ShotSpawn s; s.sent = r.num<double>(); s.id = r.num<uint32_t>(); s.level = r.num<uint32_t>(); s.enemy = r.num<uint32_t>(); s.cls = r.str(200); s.pos = r.vec(); s.vel = r.vec();
         if (!r.done() || !sane(s.pos) || !sane(s.vel) || !allowedClass(s.cls)) return std::nullopt;
         return s;
     }
 };
 
-struct ProjectileState {
-    uint32_t id = 0;
-    Vec3 pos, vel;
-    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::ProjectileState)); w.num(id); w.vec(pos); w.vec(vel); return w.out; }
-    static std::optional<ProjectileState> decode(Reader& r) {
-        ProjectileState s; s.id = r.num<uint32_t>(); s.pos = r.vec(); s.vel = r.vec();
-        if (!r.done() || !sane(s.pos) || !sane(s.vel)) return std::nullopt;
-        return s;
+// Where the host's shots are, many to a packet.
+struct ShotStates {
+    struct Shot { uint32_t id = 0; Vec3 pos, vel; };
+    static constexpr size_t kMax = 40;
+    double sent = 0;
+    std::vector<Shot> shots;
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::ShotStates)); w.num(sent); w.num(static_cast<uint8_t>(shots.size())); for (const auto& s : shots) { w.num(s.id); w.vec(s.pos); w.vec(s.vel); } return w.out; }
+    static std::optional<ShotStates> decode(Reader& r) {
+        ShotStates b; b.sent = r.num<double>(); const auto n = r.num<uint8_t>(); if (n > kMax) return std::nullopt;
+        for (int i = 0; i < n; ++i) { Shot s; s.id = r.num<uint32_t>(); s.pos = r.vec(); s.vel = r.vec(); if (!sane(s.pos) || !sane(s.vel)) return std::nullopt; b.shots.push_back(s); }
+        if (!r.done()) return std::nullopt;
+        return b;
     }
 };
-
-struct ProjectileEnd {
+// The host's shot hit something or ran out.
+struct ShotEnd {
+    double sent = 0;
     uint32_t id = 0;
-    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::ProjectileEnd)); w.num(id); return w.out; }
-    static std::optional<ProjectileEnd> decode(Reader& r) { ProjectileEnd e; e.id = r.num<uint32_t>(); if (!r.done()) return std::nullopt; return e; }
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::ShotEnd)); w.num(sent); w.num(id); return w.out; }
+    static std::optional<ShotEnd> decode(Reader& r) { ShotEnd e; e.sent = r.num<double>(); e.id = r.num<uint32_t>(); if (!r.done()) return std::nullopt; return e; }
 };
 
 // Where the host's enemies are. An enemy is named by its spawner, which the level places alike in every game.
