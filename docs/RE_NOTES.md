@@ -86,6 +86,18 @@ their `TargetPlayer` and its distance:
 - If the target already shows Player 2 but the enemy still attacks the host, the AI is using something else.
 - If `bAggrod` only turns on near the host, it's the native perception code.
 
+## Found later, in the running game (2026-12-28)
+
+From the game's own class data and test runs with two copies of the game (see [`qdparty`](../qdparty)):
+
+- An enemy attacks only a player it *sees*. Its `EnemyLineOfSight` component checks sight and only looks for the
+  first player, so an enemy given a teammate as `TargetPlayer` walks up to them and then just stands there.
+- An enemy's identity is its `OwningSpawner`; the spawner's `CurrentManagedEnemy` is cleared at once on death.
+- `bIsAIDisabled` on an enemy stops its AI.
+- If a second player character's `Health` runs out, the game shows Game Over to the local player.
+
+These are about the game. Whether QDCoop 0.24.0 still has "Bug 3" was not tested.
+
 ## Test plan
 
 1. Host and join with QDCoop 0.24.0, UE4SS 4.0.0 and QDTargetFix on **both** PCs.

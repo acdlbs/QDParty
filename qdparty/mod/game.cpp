@@ -1,6 +1,7 @@
 #include "game.hpp"
 #include <DynamicOutput/DynamicOutput.hpp>
 #include <Unreal/FProperty.hpp>
+#include <Unreal/Hooks/Hooks.hpp>
 #include <Unreal/NameTypes.hpp>
 #include <Unreal/UClass.hpp>
 #include <Unreal/UFunction.hpp>
@@ -86,6 +87,10 @@ AActor* Game::pawn(double now) {
     return static_cast<AActor*>(objectProperty(pc, STR("Pawn")));
 }
 
+void Game::hurtLocalPlayer(double now, float amount) {
+    if (!Call(pawn(now), STR("AddAmountTOHealth")).set(STR("Amount"), -amount).run()) log(STR("the player could not be hurt"));
+}
+
 void Game::openLevel(double now, const std::string& name) {
     auto* statics = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Engine.Default__GameplayStatics"));
     const StringType w(name.begin(), name.end());
@@ -135,6 +140,10 @@ void Game::describe(double now, const std::filesystem::path& to) {
     log(STR("test: classes written"));
 }
 
+void Game::moveTo(double now, Vec3 at) {
+    if (AActor* p = pawn(now)) { FHitResult hit{}; p->K2_SetActorLocation(toUnreal(at), false, hit, true); }
+}
+
 void Game::stepForward(double now, float distance) {
     AActor* p = pawn(now);
     if (!p) return;
@@ -149,6 +158,7 @@ std::optional<LocalPlayer> Game::localPlayer(double now) {
     LocalPlayer s;
     s.pos = toVec(p->K2_GetActorLocation());
     s.yaw = static_cast<float>(p->K2_GetActorRotation().GetYaw());
+    if (const auto* h = p->GetValuePtrByPropertyNameInChain<float>(STR("Health"))) s.health = *h;
     Call velocity(p, STR("GetVelocity"));
     struct F3 { float x, y, z; };
     if (velocity.run()) { const auto v = velocity.get<F3>(STR("ReturnValue")); s.vel = {v.x, v.y, v.z}; }
@@ -327,6 +337,15 @@ std::string Enemies::describe(uint32_t id) {
     return std::to_string(id) + " " + std::string(n.begin(), n.end()) + (flag(e, STR("bDead")) ? " dead" : " alive");
 }
 
+std::optional<Vec3> Enemies::nearest(Vec3 to) {
+    std::optional<Vec3> best;
+    for (auto& [id, s] : spawners) if (AActor* e = managedEnemy(s)) {
+        const Vec3 at = toVec(e->K2_GetActorLocation());
+        if (at.length() > 1 && (!best || (at - to).length() < (*best - to).length())) best = at;
+    }
+    return best;
+}
+
 uint32_t Enemies::killNearest(Vec3 to) {
     uint32_t best = 0; AActor* enemy = nullptr; float d = 1e9f;
     for (auto& [id, s] : spawners) if (AActor* e = managedEnemy(s)) {
@@ -341,5 +360,196 @@ void Enemies::release() {
     for (auto& [id, t] : tracks) if (auto* e = t.enemy.Get(); e && t.driven) setAIDisabled(e, false);
     tracks.clear();
     seen.clear();
+}
+
+namespace {
+constexpr float kBodyHealth = 10'000.f;
+UClass* enemyClass() { static UClass* c = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/QueensDomain.FS_EnemyCharacterBase")); return c; }
+UClass* actorClass() { static UClass* c = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/Engine.Actor")); return c; }
+UClass* controllerClass() { static UClass* c = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/Engine.Controller")); return c; }
+
+// Who called a static function such as GetPlayerPawn. From a Blueprint the frame is the caller's own. Called any
+// other way the frame is the function's, its object is only the library, and the caller is the first parameter.
+UObject* asker(UnrealScriptFunctionCallableContext& c) {
+    UObject* o = c.TheStack.Object();
+    if (o != c.Context) return o;
+    auto* locals = c.TheStack.Locals();
+    return locals ? *reinterpret_cast<UObject**>(locals) : nullptr;
+}
+
+// The enemy that an enemy's code, controller, animation, part or projectile belongs to.
+UObject* enemyBehind(UObject* o, bool& shot) {
+    shot = false;
+    for (int hop = 0; o && hop < 5; ++hop) {
+        if (o->IsA(enemyClass())) return o;
+        if (o->IsA(controllerClass())) { o = objectProperty(o, STR("Pawn")); continue; }
+        if (!o->IsA(actorClass())) { o = o->GetOuterPrivate(); continue; } // a component, an animation, ...
+        shot = true;
+        UObject* next = objectProperty(o, STR("Owner"));
+        o = next ? next : objectProperty(o, STR("Instigator"));
+    }
+    return nullptr;
+}
+} // namespace
+
+void Targeting::see(UObject* enemy, Choice& c, UObject* body, float distance) {
+    // The game's sight component only ever looks for the first player. While an enemy fights a teammate the
+    // component rests, and its answer is given here: in range, and nothing solid in between.
+    UObject* sight = objectProperty(enemy, STR("EnemyLineOfSight"));
+    if (!sight) return;
+    if (!body) {
+        if (c.sightOurs) Call(sight, STR("SetComponentTickEnabled")).set(STR("bEnabled"), true).run();
+        c.sightOurs = false;
+        return;
+    }
+    if (!c.sightOurs) { Call(sight, STR("SetComponentTickEnabled")).set(STR("bEnabled"), false).run(); c.sightOurs = true; }
+    // 30 m is a guess. On the enemies tried, SeenPlayerRange and the component's SeenRange are both 1, so neither
+    // is the distance; how the game works it out (GetLOSParams?) is still to be found.
+    const auto* range = enemy->GetValuePtrByPropertyNameInChain<float>(STR("SeenPlayerRange"));
+    const bool close = distance <= (range && *range > 100 ? *range : 3000.f);
+    bool clear = false;
+    if (close) {
+        Call look(objectProperty(enemy, STR("Controller")), STR("LineOfSightTo"));
+        look.set(STR("Other"), body);
+        clear = look.run() && look.get<bool>(STR("ReturnValue"));
+    }
+    auto put = [&](const TCHAR* name, bool v) { if (auto* b = sight->GetValuePtrByPropertyNameInChain<bool>(name)) *b = v; };
+    put(STR("bTargetIsInRange"), close);
+    put(STR("bHasLOS"), clear);
+    put(STR("bCanSeeTarget"), close && clear);
+}
+
+UObject* Targeting::targetFor(UObject* asking, bool& shot) {
+    UObject* enemy = enemyBehind(asking, shot);
+    const auto c = choices.find(enemy);
+    if (!enemy || c == choices.end() || c->second.player <= 0 || c->second.enemy.Get() != enemy) return nullptr;
+    return bodies[static_cast<size_t>(c->second.player)].Get();
+}
+
+void Targeting::answer(UObject* asking, void* result) {
+    if (choices.empty() || !asking || !result) return;
+    auto*& returned = *static_cast<UObject**>(result);
+    if (!returned || returned != hostPawn.Get()) return; // another player index, or no player
+    bool shot = false;
+    if (UObject* t = targetFor(asking, shot)) { returned = t; ++(shot ? answeredForShots : answered); }
+}
+
+void Targeting::hook() {
+    if (hooked) return;
+    hooked = true;
+    active = this;
+    for (const auto* name : {STR("/Script/Engine.GameplayStatics:GetPlayerPawn"), STR("/Script/Engine.GameplayStatics:GetPlayerCharacter")}) {
+        auto* f = UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, name);
+        if (!f) { log(StringType(STR("not found: ")) + name); continue; }
+        UObjectGlobals::RegisterHook(f, [](UnrealScriptFunctionCallableContext&, void*) {},
+            [](UnrealScriptFunctionCallableContext& c, void*) { if (active) active->answer(asker(c), c.RESULT_DECL); }, nullptr);
+    }
+    Hook::FCallbackOptions o;
+    o.OwnerModName = STR("QDParty");
+    o.HookName = STR("GetTargetPlayer");
+    static const FName question(STR("GetTargetPlayer"), FNAME_Add);
+    Hook::RegisterProcessEventPostCallback([](auto&, UObject* self, UFunction* f, void* params) {
+        if (!active || active->choices.empty() || !f || f->GetNamePrivate() != question || !params) return;
+        if (FProperty* r = f->FindProperty(FName(STR("ReturnValue"), FNAME_Find))) active->answer(self, static_cast<uint8_t*>(params) + r->GetOffset_Internal());
+    }, o);
+}
+
+void Targeting::update(Game& game, double now, const std::array<Player, kMaxPlayers>& players, bool choose) {
+    AActor* host = game.pawn(now);
+    if (!host) return;
+    hostPawn = host;
+    bool anyone = false;
+    for (size_t i = 1; i < players.size(); ++i) {
+        auto* body = static_cast<AActor*>(bodies[i].Get());
+        if (!players[i].present) { if (body) body->K2_DestroyActor(); bodies[i].Reset(); continue; }
+        anyone = true;
+        if (!body) {
+            if (now < nextSpawn) continue;
+            nextSpawn = now + 5;
+            hook();
+            // Begun but never finished on purpose: the body has its place and collision, but the game's own start-up
+            // of a player (HUD, input, save) never runs for it.
+            struct alignas(16) Transform { float rotation[4], position[4], scale[4]; };
+            const Transform at{{0, 0, 0, 1}, {players[i].pos.x, players[i].pos.y, players[i].pos.z, 0}, {1, 1, 1, 0}};
+            Call begin(UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Engine.Default__GameplayStatics")), STR("BeginDeferredActorSpawnFromClass"));
+            begin.set(STR("WorldContextObject"), static_cast<UObject*>(host)).set(STR("ActorClass"), host->GetClassPrivate())
+                 .set(STR("SpawnTransform"), at).set(STR("CollisionHandlingOverride"), uint8_t{1});
+            body = begin.run() ? begin.get<AActor*>(STR("ReturnValue")) : nullptr;
+            if (!body) { log(STR("no body could be made for enemies to fight")); continue; }
+            bodies[i] = body;
+            given[i] = 0;
+            body->SetActorHiddenInGame(true);
+            log(STR("enemies can fight player ") + std::to_wstring(i + 1));
+        }
+        FHitResult hit{};
+        if (auto* h = body->GetValuePtrByPropertyNameInChain<float>(STR("Health"))) {
+            // Only a gauge of the damage done. It must never run out: the game would take the body's death for the
+            // host's own and end the host's game.
+            if (given[i] > 0 && *h < given[i] - 0.01f && onHurt) onHurt(static_cast<int>(i), given[i] - *h);
+            *h = given[i] = kBodyHealth;
+        }
+        body->K2_SetActorLocationAndRotation(toUnreal(players[i].pos), facing(players[i].yaw), false, hit, true);
+    }
+    if (!anyone) { if (!choices.empty()) stop(); return; }
+    if (!choose) return;
+    std::vector<UObject*> all;
+    UObjectGlobals::FindAllOf(STR("FS_EnemyCharacterBase"), all);
+    for (UObject* e : all) {
+        const Vec3 at = toVec(static_cast<AActor*>(e)->K2_GetActorLocation());
+        if (at.length() < 1 || flag(e, STR("bDead"))) continue;
+        std::array<Candidate, 4> who;
+        float closest = 1e9f;
+        for (size_t i = 0; i < players.size(); ++i) if (players[i].present && players[i].health > 0 && (i == 0 || bodies[i].Get())) { who[i] = {true, (players[i].pos - at).length()}; closest = std::min(closest, who[i].distance); }
+        if (closest > 10'000) continue;
+        auto& c = choices[e];
+        if (c.enemy.Get() != e) { c = {}; c.enemy = FWeakObjectPtr(e); }
+        c.seen = now;
+        c.player = c.threat.pick(who, now);
+        const bool attacking = flag(e, STR("bIsAttacking"));
+        if (attacking && !c.attacking && c.player >= 0) ++(c.player ? attacks : attacksOnHost);
+        c.attacking = attacking;
+        if (auto** t = e->GetValuePtrByPropertyNameInChain<UObject*>(STR("TargetPlayer")); t && c.player >= 0) *t = c.player ? bodies[static_cast<size_t>(c.player)].Get() : host;
+        see(e, c, c.player > 0 ? bodies[static_cast<size_t>(c.player)].Get() : nullptr, c.player > 0 ? who[static_cast<size_t>(c.player)].distance : 0);
+    }
+    std::erase_if(choices, [&](const auto& x) { return now - x.second.seen > 5; });
+}
+
+void Targeting::stop() {
+    UObject* host = hostPawn.Get();
+    for (auto& [e, c] : choices) if (UObject* o = c.enemy.Get()) see(o, c, nullptr, 0);
+    for (auto& [e, c] : choices) if (UObject* o = c.enemy.Get()) if (auto** t = o->GetValuePtrByPropertyNameInChain<UObject*>(STR("TargetPlayer"))) *t = host;
+    choices.clear();
+    for (auto& b : bodies) { if (auto* a = static_cast<AActor*>(b.Get())) a->K2_DestroyActor(); b.Reset(); }
+}
+
+std::string Targeting::awake() const {
+    std::string s;
+    for (auto& [e, c] : choices) if (UObject* o = c.enemy.Get(); o && flag(o, STR("bAggrod"))) {
+        const auto n = o->GetName();
+        s += " [" + std::string(n.begin(), n.end()) + " on player " + std::to_string(c.player + 1);
+        for (const auto* i : {STR("CurrentStateIndex"), STR("CurrentSubState")}) if (auto* v = o->GetValuePtrByPropertyNameInChain<int>(i)) s += " " + std::to_string(*v);
+        for (const auto* b : {STR("bPlayerIsSeen"), STR("bIsChasing"), STR("bIsAttacking"), STR("bInRecoveryTime"), STR("bIsAIDisabled"), STR("bIsStaggered")}) s += flag(o, b) ? " 1" : " 0";
+        Call blocked(o, STR("IsAIBlocked")); if (blocked.run()) s += blocked.get<bool>(STR("ReturnValue")) ? " blocked" : " free";
+        Call can(o, STR("Can See Target Player")); if (can.run()) s += can.get<bool>(STR("CanSeePlayer")) ? " sees" : " blind";
+        Call dist(o, STR("GetDistanceToPlayerForAI")); if (dist.run()) s += " d3 " + std::to_string(int(dist.get<float>(STR("Dist3D")))) + " d2 " + std::to_string(int(dist.get<float>(STR("Dist2D"))));
+        for (int a = 0; a < 4; ++a) { Call u(o, STR("CanUseAttack")); u.set(STR("bIgnoreWeight"), true).set(STR("Index"), a); if (u.run()) s += u.get<bool>(STR("ReturnValue")) ? " can" + std::to_string(a) : " no" + std::to_string(a); }
+        if (auto* r = o->GetValuePtrByPropertyNameInChain<float>(STR("SeenPlayerRange"))) s += " range " + std::to_string(int(*r));
+        s += "]";
+    }
+    return s;
+}
+
+std::string Targeting::status() const {
+    std::array<int, kMaxPlayers> n{}, awake{};
+    float closest = 1e9f;
+    for (auto& [e, c] : choices) if (UObject* o = c.enemy.Get(); o && c.player >= 0) {
+        const auto p = static_cast<size_t>(c.player);
+        ++n[p]; awake[p] += flag(o, STR("bAggrod"));
+        if (auto* b = static_cast<AActor*>(p ? bodies[p].Get() : nullptr)) closest = std::min(closest, (toVec(b->K2_GetActorLocation()) - toVec(static_cast<AActor*>(o)->K2_GetActorLocation())).length());
+    }
+    std::string s = "enemies on each player (awake):";
+    for (size_t i = 0; i < n.size(); ++i) s += " " + std::to_string(n[i]) + " (" + std::to_string(awake[i]) + ")";
+    if (closest < 1e8f) s += ", closest to a teammate " + std::to_string(int(closest)) + " cm";
+    return s + ", attacks on teammates " + std::to_string(attacks) + ", on the host " + std::to_string(attacksOnHost) + ", answers " + std::to_string(answered) + " to enemies and " + std::to_string(answeredForShots) + " to shots";
 }
 } // namespace qdp

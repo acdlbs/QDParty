@@ -4,27 +4,34 @@
 #include <DynamicOutput/DynamicOutput.hpp>
 #include "../core/messages.hpp"
 #include "../core/motion.hpp"
+#include "../core/session.hpp"
+#include "../core/threat.hpp"
 #include <Unreal/AActor.hpp>
 #include <Unreal/FWeakObjectPtr.hpp>
 #include <filesystem>
+#include <array>
 #include <map>
+#include <unordered_map>
 #include <optional>
 
 namespace qdp {
-struct LocalPlayer { Vec3 pos, vel; float yaw = 0; uint32_t level = 0; };
+struct LocalPlayer { Vec3 pos, vel; float yaw = 0, health = 0; uint32_t level = 0; };
 
 class Game {
 public:
     std::optional<LocalPlayer> localPlayer(double now); // nothing while there is no pawn (loading)
+    void hurtLocalPlayer(double now, float amount);
     void openLevel(double now, const std::string& name); // for tests
     void skipIntro(double now);                              // for tests
     void describe(double now, const std::filesystem::path& to); // for tests: the game classes the mod works with
+    void moveTo(double now, Vec3 at);                        // for tests
     void stepForward(double now, float distance);            // for tests
     static std::string build();                         // identifies the game version
 private:
     RC::Unreal::FWeakObjectPtr controller;
     double nextSearch = 0;
     friend class TeammateBody;
+    friend class Targeting;
     RC::Unreal::AActor* pawn(double now);
 };
 
@@ -50,6 +57,7 @@ public:
     void follow(double now, uint32_t level);                                                      // joined, every frame
     void release();                                                                               // gives the enemies back to this game's AI
     std::string describe(uint32_t id);  // for tests
+    std::optional<Vec3> nearest(Vec3 to); // for tests
     uint32_t killNearest(Vec3 to);      // for tests
     int kills = 0; uint32_t lastKill = 0; // enemies that died here because they died in the host's game
     struct Stats { int fromHost = 0, matched = 0; float firstGap = 0, gap = 0; } stats;           // gaps in cm, averages
@@ -62,5 +70,32 @@ private:
     uint32_t indexedLevel = 0;
     double nextIndex = 0;
     void index(double now, uint32_t level, bool missing);
+};
+
+// Host only: makes enemies fight every player. Each teammate gets an unseen player body for enemies to aim at,
+// and the game's questions "who do I fight?" and "where is the player?" are answered per enemy.
+class Targeting {
+public:
+    ~Targeting() { active = nullptr; }
+    struct Player { bool present = false; Vec3 pos; float yaw = 0, health = 0; };
+    std::function<void(int player, float amount)> onHurt; // an enemy hurt a teammate's body
+    void update(Game& game, double now, const std::array<Player, kMaxPlayers>& players, bool choose); // [0] is the host
+    void stop();
+    std::string status() const; // for the log
+    std::string awake() const;  // for tests: the state of every enemy that is fighting
+private:
+    struct Choice { RC::Unreal::FWeakObjectPtr enemy; Threat threat; int player = 0; double seen = 0; bool attacking = false, sightOurs = false; };
+    std::array<RC::Unreal::FWeakObjectPtr, kMaxPlayers> bodies;
+    std::unordered_map<RC::Unreal::UObject*, Choice> choices;
+    RC::Unreal::FWeakObjectPtr hostPawn;
+    double nextSpawn = 0;
+    bool hooked = false;
+    int answered = 0, answeredForShots = 0, attacks = 0, attacksOnHost = 0;
+    std::array<float, kMaxPlayers> given{}; // the health each body was last given
+    static inline Targeting* active = nullptr;
+    void hook();
+    void see(RC::Unreal::UObject* enemy, Choice& c, RC::Unreal::UObject* body, float distance);
+    RC::Unreal::UObject* targetFor(RC::Unreal::UObject* asking, bool& shot);
+    void answer(RC::Unreal::UObject* asking, void* result);
 };
 } // namespace qdp

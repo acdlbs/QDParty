@@ -93,6 +93,9 @@ int main() {
         CHECK(o && o->enemies.size() == EnemyBatch::kMax && o->enemies[7].pos.x == 7 && o->enemies[7].dead && !o->enemies[8].dead && std::abs(o->enemies[3].yaw + 179.5f) < 0.02f);
         for (size_t i = 1; i < d.size(); i += 7) { Reader q(std::span(d).first(i)); q.num<uint8_t>(); CHECK(!EnemyBatch::decode(q)); }
     }
+    { // damage: only a real, positive amount
+        for (float v : {12.5f, 0.f, -5.f, 1e9f, float(NAN), float(INFINITY)}) { auto d = Hurt{v}.encode(); Reader r(d); r.num<uint8_t>(); CHECK(Hurt::decode(r).has_value() == (v == 12.5f)); }
+    }
     { // teammate movement
         Interpolator i; for (int k = 0; k <= 20; ++k) i.push({k * 0.05, {k * 10.f, 0, 0}, {200, 0, 0}, k % 2 ? -179.f : 179.f});
         Interpolator::Sample o; CHECK(i.sample(0.625, o) && std::abs(o.pos.x - 105) < 0.5f && std::abs(o.yaw) > 178.9f);

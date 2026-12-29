@@ -8,7 +8,7 @@ namespace qdp {
 constexpr float kWorldLimit = 4'000'000.f; // 40 km: anything further is a bad packet
 inline bool sane(Vec3 v) { return std::abs(v.x) < kWorldLimit && std::abs(v.y) < kWorldLimit && std::abs(v.z) < kWorldLimit; }
 
-enum class Msg : uint8_t { PlayerState = 1, ProjectileSpawn, ProjectileState, ProjectileEnd, Enemies };
+enum class Msg : uint8_t { PlayerState = 1, ProjectileSpawn, ProjectileState, ProjectileEnd, Enemies, Hurt };
 
 struct PlayerState {
     uint32_t level = 0; // hash of the level's name: players in different levels do not see each other
@@ -88,5 +88,12 @@ struct EnemyBatch {
         }
         return r.done() ? std::optional(b) : std::nullopt;
     }
+};
+
+// Host to one player: an enemy hurt you.
+struct Hurt {
+    float amount = 0;
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::Hurt)); w.num(amount); return w.out; }
+    static std::optional<Hurt> decode(Reader& r) { Hurt h; h.amount = r.num<float>(); if (!r.done() || !(h.amount > 0) || h.amount > 100'000) return std::nullopt; return h; }
 };
 } // namespace qdp
