@@ -1,8 +1,7 @@
 # QDParty
 
-Our own co-op mod for Queen's Domain: a UE4SS 4.0.0 C++ mod, written from scratch. QDCoop served as a reference
-for *what* a co-op mod for this game has to do (its README, and the behavior notes in
-[`docs/RE_NOTES.md`](../docs/RE_NOTES.md)). None of its code or files are used here.
+Our own co-op mod for Queen's Domain: a UE4SS 4.0.0 C++ mod, written from scratch. It needs no other co-op mod and
+contains no code or files of one.
 
 ## Status: 0.7.0, playable by design, not yet played by two people
 
@@ -30,7 +29,7 @@ Not tested: two real PCs, a real internet connection, more than two copies of th
 
 ## Try it
 
-Do not run it together with QDCoop: QDParty switches itself off if QDCoop is loaded.
+Run no other co-op mod at the same time. QDParty switches itself off if it finds QDCoop loaded.
 
 1. Build it, and copy `build/main.dll` to `ue4ss/Mods/QDParty/dlls/main.dll`. Add an empty `enabled.txt` in `QDParty`.
 2. Copy `qdparty.example.ini` to `QDParty/qdparty.ini`. To join, fill in the host's `Address` and `Key`.
