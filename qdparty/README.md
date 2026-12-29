@@ -3,18 +3,21 @@
 Our own co-op mod for Queen's Domain: a UE4SS 4.0.0 C++ mod, written from scratch. It needs no other co-op mod and
 contains no code or files of one.
 
-## Status: 0.10.0, playable by design, not yet played by people on different PCs
+## Status: 0.11.0, playable by design, not yet played by people on different PCs
 
 | | |
 |---|---|
-| Host and join by address and key, up to 4 players | works: tested with two and three copies of the game on one PC. Four at once is not tried. A player who left and came back during a three-player session matched again |
+| Host and join by address and key, up to 4 players | works: tested with two, three and four copies of the game on one PC. A player who left and came back during a three-player session matched again |
 | An enemy killed in the host's game dies in the others | works for kills made by a test, not tried with a weapon |
 | Packet loss, reordering, junk packets, wrong key, full session, different game version | covered by the core tests |
 | Enemies fight every player | with player 2 beside enemies and the host 30 m away: 7 attacks and 106 damage to player 2, none to the host. There is no fair comparison run yet: with targeting off the mod makes no body and counts no attacks, so that run could only show zero. Melee enemies only so far |
 | Damage from the host's enemies reaches the joined player | the amounts match in both logs; a dead teammate is left alone |
 | A joined player hurts and kills the host's enemies | health falls alike in both games and the enemy dies in both. The hits were made by a test calling the game's damage function, not by swinging a weapon. Player 2's hits also count towards staggering an enemy |
-| Enemies are in the same place in both games | compared with the host at the same moment, two copies on one PC, about 80 enemies: within 30 m of a player 99 % of samples within about 10 cm, worst about 40 cm; at any distance 99 % within about 30 cm, worst about 1 m. With three copies, about 165 ms ping, jitter and 3 % loss: 99 % within 4 to 10 cm near players, worst about 20 cm (0.9.0 on the same connection: 25 cm and, for a moment, 28 m). An enemy put back in its place, as after a rest, can be shown there up to about 0.1 s late. Joined games show the host about 0.1-0.2 s late |
+| Enemies are in the same place in both games | compared with the host at the same moment, two copies on one PC, about 80 enemies: within 30 m of a player 99 % of samples within about 10 cm, worst about 40 cm; at any distance 99 % within about 30 cm, worst about 1 m. With three copies, about 165 ms ping, jitter and 3 % loss: 99 % within 9 to 17 cm near players, worst about 45 cm (0.10.0, which showed everything later: 4 to 10 cm; 0.9.0 on the same connection: 25 cm and, for a moment, 28 m). An enemy put back in its place, as after a rest, can be shown there up to about 0.1 s late. On top of the time the news travels, joined games show the host 60 ms late on a good connection and about 90 ms on that bad one |
 | Enemies have the same health in every game | three players hitting the same enemies: a difference lasts 0.2 to 0.6 s, the time the news takes. Friends' hits show while you are hitting too: the host says which of your hits its number has in it |
+| Dodging in a joined game | an enemy's blow counts at the moment it is seen to land on your screen, and not if you have got away by then (over 2 m from where the host had you, and no closer to the enemy). Tried with a test that steps away in time; not judged by a person |
+| A connection that stops for some seconds | tried with 4 s of nothing: enemies wait in their places and go on where they should be. After 25 s of nothing the player is out of the session |
+| Traffic | host: about 25 KB/s to each player, 75 KB/s (0.6 Mbit/s) with four players; a joined player sends 3 KB/s. `qdparty.log` has ping, traffic and loss every 30 s |
 | Enemy attack animations in joined games | played at the moment they belong to; no failures in the test log, not yet judged by eye |
 | No hitches from the mod | 1-2 ms a frame; longest frame 17 ms at 110-140 frames a second |
 | Teammates move smoothly | over a simulated bad connection (about 155 ms ping, jitter, 3 % loss): typically 0.2 cm from where they really were, 99 % within 1.5 cm |
@@ -40,7 +43,10 @@ contains no code or files of one.
 | Scenes | the skull ritual, begun by player 2, played for both, and each could skip it. The two scenes with Sipeha use the same path and are not tried. Only for players who are there too. Nobody watching a scene is attacked |
 | Going to a teammate far away (Ctrl+F8) | loads the part of the map they are in first, and waits up to a minute for it. Tested between two areas |
 
-Not tested: two real PCs, a real internet connection, four players.
+Not tested: two real PCs, a real internet connection. With four players only fighting ordinary enemies was tried.
+
+Known gap, from reading the game's code: when an enemy's melee blow hits a joined player, the host's game works out the
+damage, so that player's own armour and parry shield have no part in it.
 
 ## Try it
 
