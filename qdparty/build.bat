@@ -6,6 +6,7 @@ call "%ProgramFiles%\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\v
 cd /d %~dp0
 if not exist build mkdir build
 if not defined QDP_DEPS set QDP_DEPS=%~dp0..\..\deps
+for %%i in ("%QDP_DEPS%") do set QDP_DEPS=%%~fi
 if not defined QDP_UE4SS_DLL set "QDP_UE4SS_DLL=%ProgramFiles(x86)%\Steam\steamapps\common\QueensDomain\QueensDomain\Binaries\Win64\ue4ss\UE4SS.dll"
 python -I ..\re\tools\gen_def.py "%QDP_UE4SS_DLL%" build\UE4SS.def || exit /b 1
 lib /nologo /def:build\UE4SS.def /machine:x64 /out:build\UE4SS.lib >nul || exit /b 1
@@ -15,4 +16,4 @@ set INC=/I%R%\UE4SS\include /I%R%\UE4SS\generated_include /I%R%\deps\first\Unrea
 for /d %%d in (%R%\deps\first\*) do set INC=!INC! /I%%d\include
 set INC=%INC% /I%T%\fmt\include /I%T%\imgui /I%T%\ImGuiColorTextEdit /I%T%\IconFontCppHeaders /I%T%\glaze\include /I%T%\zydis\include /I%T%\zydis\dependencies\zycore\include /I%T%\PolyHook_2_0
 set DEF=/D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR /DUE_GAME /DUE_BUILD_SHIPPING /DPLATFORM_WINDOWS /DPLATFORM_MICROSOFT /DOVERRIDE_PLATFORM_HEADER_NAME=Windows /DUBT_COMPILED_PLATFORM=Win64 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /DWINVER=0x0A00 /DZYDIS_STATIC_BUILD /DZYCORE_STATIC_BUILD /DFMT_HEADER_ONLY=1 /DWIN32_LEAN_AND_MEAN /DNOMINMAX
-cl /nologo /std:c++latest /EHsc /MD /O2 /W3 /wd4005 /wd4251 /wd4068 /Zc:inline /Zc:strictStrings /Zc:preprocessor /Gy /utf-8 /bigobj /MP %DEF% %INC% /Fobuild\ /LD mod\main.cpp mod\game.cpp mod\party.cpp core\session.cpp core\udp.cpp /Fe:build\main.dll build\UE4SS.lib user32.lib
+cl /nologo /experimental:deterministic /pathmap:%QDP_DEPS%=deps /std:c++latest /EHsc /MD /O2 /W3 /wd4005 /wd4251 /wd4068 /Zc:inline /Zc:strictStrings /Zc:preprocessor /Gy /utf-8 /bigobj /MP %DEF% %INC% /Fobuild\ /LD mod\main.cpp mod\game.cpp mod\party.cpp core\session.cpp core\udp.cpp /Fe:build\main.dll build\UE4SS.lib user32.lib

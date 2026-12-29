@@ -8,7 +8,7 @@ namespace qdp {
 constexpr float kWorldLimit = 4'000'000.f; // 40 km: anything further is a bad packet
 inline bool sane(Vec3 v) { return std::abs(v.x) < kWorldLimit && std::abs(v.y) < kWorldLimit && std::abs(v.z) < kWorldLimit; }
 
-enum class Msg : uint8_t { PlayerState = 1, ShotSpawn, ShotStates, ShotEnd, Enemies, Hurt, EnemyHit, EnemyAnim };
+enum class Msg : uint8_t { PlayerState = 1, ShotSpawn, ShotStates, ShotEnd, Enemies, Hurt, EnemyHit, EnemyAnim, WorldChange };
 
 struct PlayerState {
     double sent = 0;    // the sender's clock
@@ -135,6 +135,18 @@ struct EnemyAnim {
         EnemyAnim a; a.sent = r.num<double>(); a.id = r.num<uint32_t>(); a.montage = r.str(250); a.position = r.num<float>(); a.rate = r.num<float>(); a.hold = r.num<uint8_t>() != 0;
         if (!r.done() || !allowed(a.montage) || a.position < 0 || a.position > 600 || a.rate < 0.05f || a.rate > 10) return std::nullopt;
         return a;
+    }
+};
+
+// Something in the level was changed for good: a door opened, a lever pulled, a barricade broken.
+struct WorldChange {
+    uint32_t level = 0, id = 0; // id: hash of the object's name in the level
+    int32_t index = 0, value = 0;
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::WorldChange)); w.num(level); w.num(id); w.num(index); w.num(value); return w.out; }
+    static std::optional<WorldChange> decode(Reader& r) {
+        WorldChange c; c.level = r.num<uint32_t>(); c.id = r.num<uint32_t>(); c.index = r.num<int32_t>(); c.value = r.num<int32_t>();
+        if (!r.done() || c.index < 0 || c.index > 63) return std::nullopt;
+        return c;
     }
 };
 } // namespace qdp

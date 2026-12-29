@@ -138,6 +138,9 @@ int main() {
         e = E::None; t = 200; s.fall(t, true); run(1, 0, false); CHECK(e == E::Died); // nobody left
         s.rested(); e = E::None; t = 300; s.fall(t, true); run(28, 0, true); CHECK(e == E::None);
     }
+    { // the level
+        for (const int32_t n : {0, 63, 64, -1}) { auto d = WorldChange{1, 2, n, 5}.encode(); Reader r(d); r.num<uint8_t>(); CHECK(WorldChange::decode(r).has_value() == (n == 0 || n == 63)); }
+    }
     { // shots
         ShotSpawn s{2.5, 7, 9, 11, "/Game/Enemies/Shared/A.A_C", {1, 2, 3}, {4, 5, 6}, 17}; auto d = s.encode(); Reader r(d); r.num<uint8_t>(); auto o = ShotSpawn::decode(r);
         CHECK(o && o->sent == 2.5 && o->enemy == 11 && o->vel.z == 6 && o->damage == 17);

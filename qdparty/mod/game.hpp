@@ -75,6 +75,7 @@ public:
     std::function<void(uint32_t id, float amount)> onHit; // joined: this player hurt an enemy
     // Host: applies a joined player's hit. Returns the enemy and the share of its health, or null if refused.
     std::pair<RC::Unreal::UObject*, float> takeHit(const EnemyHit& hit, Vec3 player);
+    std::function<void(RC::Unreal::UObject*, uint32_t id)> onSavable; // scan came across a door, a lever, ...
     void scan(uint32_t level);                      // every frame: looks through a few of the game's objects
     std::vector<RC::Unreal::UObject*> all();        // every enemy known
     void release();                                                                               // gives the enemies back to this game's AI
@@ -103,6 +104,7 @@ private:
     double shownNow = 0;
     int32_t cursor = 0;
     RC::Unreal::UClass* spawnerClass = nullptr;
+    RC::Unreal::UClass* savableClass = nullptr;
     std::map<uint32_t, RC::Unreal::FWeakObjectPtr> summoned; // made while playing without a spawner: only for choosing targets
 };
 
@@ -139,6 +141,36 @@ private:
     uint32_t nextId = 1;
     double nextStates = 0;
     void begin(RC::Unreal::UObject* o);
+};
+
+// Doors, levers, lifts and barricades. The game records what happens to them through one function of their common base
+// class; the same change is recorded in the other games, and the object is then told to look like its record.
+// Pickups are left alone: everyone finds their own.
+class World {
+public:
+    ~World() { if (active == this) active = nullptr; }
+    void start();
+    void stop();
+    void found(RC::Unreal::UObject* o, uint32_t id);             // from Enemies::scan
+    std::vector<WorldChange> changes(uint32_t level);            // made in this game since the last call
+    void receive(const WorldChange& c);
+    void apply(uint32_t level);                                  // every frame
+    const std::vector<WorldChange>& history() const { return all; } // for players who join later
+    std::string test(Vec3 near_);                                // for tests: changes the nearest object; its name
+    std::string look(uint32_t id);                               // for tests
+    std::string census();                                        // for tests
+    int sent = 0, applied = 0;
+    uint32_t last = 0;
+    static RC::Unreal::UClass* base();
+private:
+    struct Made { RC::Unreal::FWeakObjectPtr who; int32_t index, value; };
+    static inline World* active = nullptr;
+    bool hooked = false, applying = false;
+    std::map<uint32_t, RC::Unreal::FWeakObjectPtr> objects;
+    std::vector<Made> made;
+    std::vector<WorldChange> waiting, all;
+    void remember(const WorldChange& c);
+    static bool shared(RC::Unreal::UObject* o);
 };
 
 class Targeting {

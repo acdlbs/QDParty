@@ -8,6 +8,7 @@
 #include <Unreal/UFunction.hpp>
 #include <Unreal/UObjectGlobals.hpp>
 #include <Unreal/World.hpp>
+#include <Unreal/FFrame.hpp>
 #include <Unreal/Property/FStructProperty.hpp>
 #include <algorithm>
 #include <chrono>
@@ -317,6 +318,7 @@ void Enemies::scan(uint32_t level) {
     const int32_t count = FUObjectArray::GetNumElements();
     if (cursor >= count) cursor = 0;
     if (cursor == 0) {
+        savableClass = World::base();
         spawnerClass = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Game/Enemies/EnemySpawner.EnemySpawner_C"));
         std::erase_if(spawners, [](auto& s) { return !s.second.Get(); });
         std::erase_if(summoned, [](auto& s) { return !s.second.Get(); });
@@ -327,6 +329,12 @@ void Enemies::scan(uint32_t level) {
         auto* o = static_cast<UObject*>(item->GetUObject());
         if (!o || !o->GetClassPrivate()) continue;
         const bool spawner = spawnerClass && o->GetClassPrivate()->IsChildOf(spawnerClass);
+        if (onSavable && savableClass && o->GetClassPrivate()->IsChildOf(savableClass) && !o->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject))) {
+            uint32_t h = 2166136261u;
+            for (auto c : o->GetFullName()) h = (h ^ static_cast<uint32_t>(c)) * 16777619u;
+            onSavable(o, h);
+            if (!spawner) continue;
+        }
         if (!spawner && !(enemyClass() && o->GetClassPrivate()->IsChildOf(enemyClass()))) continue;
         if (o->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
         const auto name = o->GetFullName();
@@ -680,6 +688,110 @@ void Targeting::answer(UObject* asking, void* result) {
     if (!returned || returned != hostPawn.Get()) return; // another player index, or no player
     bool shot = false;
     if (UObject* t = targetFor(asking, shot)) { returned = t; ++(shot ? answeredForShots : answered); }
+}
+
+UClass* World::base() { return UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Game/Blueprints/SaveSystem/SavableActor.SavableActor_C")); }
+
+// Only ways through the level. The same base class also keeps quests, keys, runes, bosses and enemy spawners, and one
+// player's record of those must never overwrite another's.
+bool World::shared(UObject* o) {
+    const auto name = o->GetClassPrivate()->GetName();
+    auto has = [&](const TCHAR* word) { return name.find(word) != StringType::npos; };
+    for (const auto* never : {STR("Spawner"), STR("Quest"), STR("Boss"), STR("Key"), STR("Pickup"), STR("Item"), STR("Chest"), STR("Shop"), STR("Challenge"), STR("challenge")}) if (has(never)) return false;
+    for (const auto* way : {STR("Door"), STR("Gate"), STR("SecretWall"), STR("Lever"), STR("Elevator"), STR("Lift"), STR("Barricade"), STR("Breakable"), STR("Bridge")}) if (has(way)) return true;
+    return false;
+}
+
+void World::start() {
+    stop();
+    active = this;
+    if (hooked) return;
+    hooked = true;
+    Hook::FCallbackOptions o;
+    o.OwnerModName = STR("QDParty");
+    o.HookName = STR("World");
+    static const FName record(STR("Save Data Index to World Save"), FNAME_Add);
+    Hook::RegisterProcessLocalScriptFunctionPreCallback([](auto&, UObject* self, FFrame& frame, void*) {
+        UFunction* f = frame.Node();
+        if (!active || active->applying || !f || f->GetNamePrivate() != record || !frame.Locals()) return;
+        FProperty* i = f->FindProperty(FName(STR("Index"), FNAME_Find));
+        FProperty* d = f->FindProperty(FName(STR("Data"), FNAME_Find));
+        if (!i || !d || i->GetSize() != 4 || d->GetSize() != 4 || !shared(self)) return;
+        active->made.push_back({FWeakObjectPtr(self), *reinterpret_cast<const int32*>(frame.Locals() + i->GetOffset_Internal()), *reinterpret_cast<const int32*>(frame.Locals() + d->GetOffset_Internal())});
+    }, o);
+}
+
+void World::stop() { active = nullptr; made.clear(); waiting.clear(); all.clear(); }
+void World::found(UObject* o, uint32_t id) { objects[id] = FWeakObjectPtr(o); }
+
+void World::remember(const WorldChange& c) {
+    std::erase_if(all, [&](const WorldChange& x) { return x.level == c.level && x.id == c.id && x.index == c.index; });
+    if (all.size() < 4000) all.push_back(c);
+}
+
+std::vector<WorldChange> World::changes(uint32_t level) {
+    std::vector<WorldChange> out;
+    for (auto& m : made) if (UObject* o = m.who.Get(); o && m.value != 0) { // zeros are written while loading; nothing opened is ever sent as shut
+        WorldChange c; c.level = level; c.index = m.index; c.value = m.value; c.id = 2166136261u;
+        for (auto ch : o->GetFullName()) c.id = (c.id ^ static_cast<uint32_t>(ch)) * 16777619u;
+        remember(c); out.push_back(c); ++sent; last = c.id;
+    }
+    made.clear();
+    return out;
+}
+
+void World::receive(const WorldChange& c) {
+    if (c.value == 0) return;
+    remember(c);
+    std::erase_if(waiting, [&](const WorldChange& x) { return x.level == c.level && x.id == c.id && x.index == c.index; });
+    waiting.push_back(c);
+}
+
+void World::apply(uint32_t level) {
+    if (waiting.empty()) return;
+    std::erase_if(waiting, [&](const WorldChange& c) {
+        if (c.level != level) return false;
+        const auto at = objects.find(c.id);
+        UObject* o = at == objects.end() ? nullptr : at->second.Get();
+        if (!o || !shared(o)) return false; // not loaded yet: it stays until it is
+        applying = true;
+        const bool ok = Call(o, STR("Save Data Index to World Save")).set(STR("Index"), c.index).set(STR("Data"), c.value).run();
+        if (ok) Call(o, STR("RestoreFromSave")).run();
+        applying = false;
+        ++applied; last = c.id;
+        return true;
+    });
+}
+
+std::string World::test(Vec3 near_) {
+    UObject* best = nullptr; float d = 1e9f;
+    for (auto& [id, w] : objects) if (UObject* o = w.Get(); o && shared(o)) {
+        const Vec3 at = toVec(static_cast<AActor*>(o)->K2_GetActorLocation());
+        if (at.length() > 1 && (at - near_).length() < d) { best = o; d = (at - near_).length(); }
+    }
+    if (!best) return "nothing";
+    Call(best, STR("Save Data Index to World Save")).set(STR("Index"), int32{0}).set(STR("Data"), int32{1}).run();
+    const auto n = best->GetName();
+    return std::string(n.begin(), n.end());
+}
+
+std::string World::look(uint32_t id) {
+    const auto at = objects.find(id);
+    UObject* o = at == objects.end() ? nullptr : at->second.Get();
+    if (!o) return std::to_string(id) + " not loaded";
+    Call get(o, STR("GetSavableActorDataAtIndex"));
+    get.set(STR("Index"), int32{0});
+    const bool ok = get.run();
+    const auto n = o->GetName();
+    return std::string(n.begin(), n.end()) + (ok ? " set " + std::to_string(get.get<bool>(STR("IsSet"))) + " value " + std::to_string(get.get<int32>(STR("Value"))) : " unreadable");
+}
+
+std::string World::census() {
+    std::map<std::string, int> kinds;
+    for (auto& [id, w] : objects) if (UObject* o = w.Get()) { const auto n = o->GetClassPrivate()->GetName(); ++kinds[(shared(o) ? "" : "(not shared) ") + std::string(n.begin(), n.end())]; }
+    std::string s;
+    for (auto& [n, k] : kinds) s += "\n  " + std::to_string(k) + " " + n;
+    return s;
 }
 
 void Shots::start(bool host) {

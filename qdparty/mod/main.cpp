@@ -24,6 +24,7 @@ struct Settings {
     std::string testEnemy;
     bool testWalk = false, testWatch = false;
     double testDownTime = 0;
+    bool testWorld = false;
     bool testRegroup = false;
     float testBeside = 250, testHealth = 0, testRescue = 0;
     float testStep = 0, testLag = 0, testJitter = 0, testLoss = 0;
@@ -69,6 +70,7 @@ struct Settings {
             if (k == "TestWatch") s.testWatch = v == "1";
             if (k == "TestDownTime") s.testDownTime = std::atof(v.c_str());
             if (k == "TestRegroup") s.testRegroup = v == "1";
+            if (k == "TestWorld") s.testWorld = v == "1";
             if (k == "TestBeside") s.testBeside = static_cast<float>(std::atof(v.c_str()));
             if (k == "TestStep") s.testStep = static_cast<float>(std::atof(v.c_str()));
             if (k == "Port") { const int p = std::atoi(v.c_str()); if (p > 0 && p < 65536) s.port = static_cast<uint16_t>(p); }
@@ -106,6 +108,7 @@ class QDParty final : public CppUserModBase {
     qdp::Enemies enemies;
     qdp::Targeting targeting;
     qdp::Shots shots;
+    qdp::World world;
     qdp::Mortality mortality;
     qdp::Hud hud;
     bool wasDown = false, introSkipped = false;
@@ -137,7 +140,7 @@ class QDParty final : public CppUserModBase {
 public:
     QDParty() {
         ModName = STR("QDParty");
-        ModVersion = STR("0.6.0");
+        ModVersion = STR("0.7.0");
         ModDescription = STR("Co-op for Queen's Domain");
         const Input::Handler::ModifierKeyArray ctrl{Input::ModifierKey::CONTROL};
         register_keydown_event(Input::Key::F5, ctrl, [this] { command = Host; });
@@ -145,7 +148,11 @@ public:
         register_keydown_event(Input::Key::F7, ctrl, [this] { command = Leave; });
         register_keydown_event(Input::Key::F8, ctrl, [this] { command = Regroup; });
         session.random = qdp::secureRandom;
-        session.onJoin = [](int p, const std::string& n) { log(n + " is player " + std::to_string(p + 1)); };
+        enemies.onSavable = [this](RC::Unreal::UObject* o, uint32_t id) { world.found(o, id); };
+        session.onJoin = [this](int p, const std::string& n) {
+            log(n + " is player " + std::to_string(p + 1));
+            if (shown == qdp::Session::State::Hosting) for (const auto& c : world.history()) session.send(c.encode(), true, p);
+        };
         session.onLeave = [this](int p) { log("player " + std::to_string(p + 1) + " left"); forget(p); };
         targeting.byShot = [this](qdp::Vec3 body) { return shots.struckNear(body); };
         targeting.onHurt = [this](int p, float amount) {
@@ -199,15 +206,22 @@ private:
                 enemies.release();
                 targeting.stop();
                 shots.stop();
+                world.stop();
                 mortality.stop(game, now);
                 hud.stop();
-            } else if (shown == S::Hosting || shown == S::Joined) { shots.start(shown == S::Hosting); mortality.start(); hud.start(); }
+            } else if (shown == S::Hosting || shown == S::Joined) { shots.start(shown == S::Hosting); mortality.start(); hud.start(); world.start(); }
             if (const double d = Settings::testing() ? Settings::load().testDownTime : 0; d > 0) mortality.rule.firstTime = mortality.rule.leastTime = d;
         }
         if (shown != S::Hosting && shown != S::Joined) return;
         const auto me = game.localPlayer(now);
         if (me) enemies.scan(me->level);
         party(me, now);
+        if (me) {
+            for (const auto& c : world.changes(me->level)) { session.send(c.encode(), true); if (Settings::testing()) log("test: world change sent: " + world.look(c.id)); }
+            const int before = world.applied;
+            world.apply(me->level);
+            if (Settings::testing() && world.applied != before) log("test: world change applied: " + world.look(world.last));
+        }
         if (me && me->lastAttack != lastAttack) { if (lastAttack >= 0) ++attacks; lastAttack = me->lastAttack; }
         if (me && now >= nextState) {
             nextState = now + 1.0 / 30;
@@ -307,6 +321,7 @@ private:
             describeAt = 0;
             game.describe(now, Settings::file().replace_extension(".classes.txt"));
             log("test: described");
+            if (me && Settings::load().testWorld) { log("test: savable objects:" + world.census()); log("test: changing " + world.test(me->pos)); }
             if (shown == S::Joined) testHits = Settings::load().testHits;
             if (const float h = Settings::load().testHealth; h > 0) game.setHealth(now, h);
             if (me && Settings::load().testVisit) { // stand beside an enemy, far from the host
@@ -443,6 +458,7 @@ private:
             if (const auto h = qdp::Hurt::decode(r)) { if (mortality.rule.safe(seconds())) return; hurtTaken += h->amount; game.hurtLocalPlayer(seconds(), h->amount); lastHealth -= h->amount; }
             return;
         }
+        if (type == qdp::Msg::WorldChange) { if (const auto c = qdp::WorldChange::decode(r)) world.receive(*c); return; }
         if (type == qdp::Msg::EnemyHit && shown == qdp::Session::State::Hosting) {
             const double now = seconds();
             qdp::Interpolator::Sample at;
