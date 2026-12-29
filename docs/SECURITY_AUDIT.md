@@ -71,12 +71,18 @@ belongs to the game's own process (`GetForegroundWindow` → `GetWindowThreadPro
 `GetCurrentProcessId`). **If any other window is focused, it doesn't call `GetAsyncKeyState` at all.** It fills
 a fixed list of keys into pressed/held tables used by the mod's hotkeys and text box.
 
-### Files: its own folder and the game's saves
-- Every path string is the mod's own: `QDCoop.ini`, `compat.ini`, `Logs\core.log`, `Saves\campaign-<n>.json`,
-  `characters.json`, `trade-ledger.json`, `trade-journal.json`, `rewards.json`, `my-difficulty.json`, and so on,
-  plus UE4SS's `mods.txt`/`enabled.txt` (its README says it compares UE4SS mod lists between players).
-- It reads the game's `World*.sav` / `*.sav` files, for co-op characters and catch-up. **It's the one part that
-  touches your real saves, so back them up first.**
+### Files: its own folders and co-op slots in the game's save folder
+*Corrected: the first version of this report was based on path strings alone and didn't mention that the mod
+writes and deletes files in the game's save folder.*
+
+- In the mod folder: `QDCoop.ini` and `Logs\core.log`. It also reads `compat.ini` and UE4SS's
+  `mods.txt`/`enabled.txt`.
+- In the game's `Saved\QDCoop` folder: `player.id` (a random ID), campaign and character records, and backups.
+- **In the game's real `SaveGames` folder:** it copies and deletes `World<slot>.sav` files. Its README says co-op
+  uses slots 8, 10 and 11 when hosting and 20 to 99 when joining, and never solo saves. The slot ranges are
+  the README's claim; they weren't traced through every path in the code. **Back up your saves first.**
+- The delete-save, character-replacement and new-campaign code all contain a backup step
+  (`Saved\QDCoop\Saves\Backups`). The delete-save messages say nothing is deleted if the backup fails.
 - Campaign file names come from a local slot counter, never from a network message, so a peer can't
   steer where files are written.
 - No browser profiles, Discord/Telegram, crypto wallets, Steam login files (`loginusers.vdf`, `ssfn*`),
