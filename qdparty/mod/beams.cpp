@@ -14,9 +14,9 @@ bool isEffect(UObject* o) { return o && effectClass() && o->IsA(effectClass()); 
 struct Part { StringType name; int32 at; bool steady; }; // steady: a beam that is a part of the enemy and only shown or hidden
 // The settings of this class that can hold an effect it made.
 const std::vector<Part>& partsOf(UClass* c) {
-    static std::unordered_map<UClass*, std::pair<StringType, std::vector<Part>>> known; // the name too: a class can be unloaded and its place reused
-    const auto full = c->GetFullName();
-    if (const auto k = known.find(c); k != known.end() && k->second.first == full) return k->second.second;
+    struct Kind { FName name; UObject* outer = nullptr; std::vector<Part> parts; };
+    static std::unordered_map<UClass*, Kind> known; // the name too: a class can be unloaded and its place reused
+    if (const auto k = known.find(c); k != known.end() && k->second.name == c->GetNamePrivate() && k->second.outer == c->GetOuterPrivate()) return k->second.parts;
     std::vector<Part> out;
     for (UStruct* u = c; u; u = u->GetSuperStruct()) {
         if (u->GetFullName().find(STR("/Script/")) != StringType::npos) break;
@@ -28,7 +28,7 @@ const std::vector<Part>& partsOf(UClass* c) {
             if (steady || glow) out.push_back({n, p->GetOffset_Internal(), steady});
         }
     }
-    return (known[c] = {full, std::move(out)}).second;
+    return (known[c] = {c->GetNamePrivate(), c->GetOuterPrivate(), std::move(out)}).parts;
 }
 bool shows(UObject* part, bool steady) {
     Call c(part, steady ? STR("IsVisible") : STR("IsActive"));
@@ -109,12 +109,14 @@ Beams::Report Beams::report(double now, const std::vector<Vec3>& players, Enemie
     Report out;
     if (!due(next, now, 1.0 / 30)) return out;
     for (auto& [k, g] : going) g.found = false;
-    const auto look = [&](UObject* holder, UObject* enemy, uint32_t id) {
+    const auto look = [&](UObject* holder, UObject* enemy) {
         for (const auto& p : partsOf(holder->GetClassPrivate())) {
             UObject* part = *reinterpret_cast<UObject* const*>(reinterpret_cast<const uint8_t*>(holder) + p.at);
             if (!part || (!p.steady && !isEffect(part)) || !shows(part, p.steady)) continue;
             // An effect that belongs to the enemy for good glows in every game by itself.
-            if (!p.steady) if (const auto* how = part->GetValuePtrByPropertyNameInChain<uint8_t>(STR("CreationMethod")); how && *how) continue;
+            if (!p.steady) if (const auto* how = valueOf<uint8_t>(part, STR("CreationMethod")); how && *how) continue;
+            const uint32_t id = enemies.idOf(enemy);
+            if (!id) return;
             auto& g = going[{enemy, part}];
             g.found = true;
             const BeamLook l = lookOf(part, p.steady);
@@ -132,14 +134,13 @@ Beams::Report Beams::report(double now, const std::vector<Vec3>& players, Enemie
         }
     };
     const auto close = [&](UObject* e) { const Vec3 at = toVec(static_cast<AActor*>(e)->K2_GetActorLocation()); return std::any_of(players.begin(), players.end(), [&](Vec3 p) { return (p - at).length() < 10'000; }); };
-    for (UObject* e : enemies.all()) if (!flag(e, STR("bDead")) && close(e)) if (const uint32_t id = enemies.idOf(e)) look(e, e, id);
+    for (UObject* e : enemies.all()) if (close(e) && !flag(e, STR("bDead"))) look(e, e);
     std::erase_if(actions, [&](FWeakObjectPtr& w) {
         UObject* a = w.Get();
         bool part = false;
         UObject* e = a ? enemyBehind(a, part) : nullptr;
-        const uint32_t id = e ? enemies.idOf(e) : 0;
-        if (!id) return true;
-        if (close(e)) look(a, e, id);
+        if (!e || flag(e, STR("bDead"))) return true;
+        if (close(e)) look(a, e);
         return false;
     });
     std::erase_if(going, [&](const auto& x) { if (!x.second.found) out.ended.push_back({now, x.second.id}); return !x.second.found; });

@@ -25,7 +25,7 @@ bool Mortality::holdBack(UObject* who) {
     if (who != player.Get()) return true; // a teammate's body for enemies: the game would end this player's game
     if (letDie) return false;
     // Falling out of the world: lying at the bottom would help nobody.
-    if (const auto* pit = who->GetValuePtrByPropertyNameInChain<bool>(STR("DiedToDeathPit")); pit && *pit) return false;
+    if (const auto* pit = valueOf<bool>(who, STR("DiedToDeathPit")); pit && *pit) return false;
     if (!rule.fall(clock, standing)) return false;
     ++held;
     return true;
@@ -46,12 +46,12 @@ LastStand::Event Mortality::update(Game& game, double now, bool anyoneStanding, 
     if (p != player.Get()) { player = p; locked = false; rule.reset(); } // a new life
     if (!p) return LastStand::Event::None;
     kill = p->GetFunctionByNameInChain(STR("Kill"));
-    auto* health = p->GetValuePtrByPropertyNameInChain<float>(STR("Health"));
+    auto* health = valueOf<float>(p, STR("Health"));
     if (!health) return LastStand::Event::None;
     if (rule.safe(now) && *health < 1) *health = 1;
     const auto e = rule.update(now, helpers, anyoneStanding);
     if (e == LastStand::Event::Raised) {
-        const auto* base = p->GetValuePtrByPropertyNameInChain<float>(STR("BaseHealth"));
+        const auto* base = valueOf<float>(p, STR("BaseHealth"));
         Call(p, STR("Set Health Points")).set(STR("NewVal"), (base ? *base : 100.f) * rule.raisedHealth).run();
     }
     lock(game, now, rule.down());

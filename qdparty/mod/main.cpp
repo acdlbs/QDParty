@@ -142,6 +142,7 @@ class QDParty final : public CppUserModBase {
     qdp::World world;
     qdp::Hazards hazards;
     qdp::Beams beams;
+    double beamTime = 0;
     std::vector<qdp::Vec3> around; // host: where everybody is
     qdp::Rules rules;
     float bossHealth = 0.6f;
@@ -207,7 +208,7 @@ class QDParty final : public CppUserModBase {
 public:
     QDParty() {
         ModName = STR("QDParty");
-        ModVersion = STR("0.11.0");
+        ModVersion = STR("0.12.0");
         ModDescription = STR("Co-op for Queen's Domain");
         const Input::Handler::ModifierKeyArray ctrl{Input::ModifierKey::CONTROL};
         register_keydown_event(Input::Key::F5, ctrl, [this] { command = Host; });
@@ -394,7 +395,9 @@ private:
             for (const auto& s : r.began) { session.send(s.encode(), true); if (Settings::testing()) log("test: hazard " + s.cls + " with " + std::to_string(s.props.size()) + " settings"); }
             for (const auto& s : r.states) session.send(s.encode(), false);
             for (const auto& s : r.ended) session.send(s.encode(), true);
+            const double t0 = seconds();
             const auto b = beams.report(now, around, enemies);
+            beamTime += seconds() - t0;
             for (const auto& s : b.began) { session.send(s.encode(), true); if (Settings::testing()) log("test: beam " + std::to_string(s.id) + " " + s.part + " " + s.asset + " of " + enemies.describe(s.enemy)); }
             for (const auto& s : b.states) session.send(s.encode(), false);
             for (const auto& s : b.ended) session.send(s.encode(), true);
@@ -514,6 +517,7 @@ private:
             line += std::format("; hurt by this game {:.0f}, deaths held back {}, hud drawn {}", localLoss, mortality.held, hud.drawn);
             line += std::format("; shots {}, failed {}, own ones removed {}", shots.count, shots.failed, shots.removed);
             line += std::format("; beams {}, failed {}; hazards {}, failed {}, own ones removed {}; enemies made {}, hidden {}, brought back {}, own summons removed {}; toughness {:.1f}, softened {}, hits left to players {}, to the host {}, rests held {}, boss resets held {}, rewards {}, lost {}, staggers {}, effects sent {}, added {}, boss ends left to the host {}, fights begun by others {}, items shared {} (had {}, unread {}, not here yet {})", beams.count, beams.failed, hazards.count, hazards.failed, hazards.removed, enemies.made, enemies.hiddenNow, enemies.returned, enemies.removed, rules.toughness, rules.softened, rules.hitsLeftToPlayers, rules.hitsLeftToHost, rules.restsHeld, rules.resetsHeld, rules.rewards, rules.rewardsLost, enemies.staggers, rules.effectsSent, rules.effectsAdded, rules.killsHeld, enemies.begunHere, world.items, world.owned, world.unread, world.later());
+            if (Settings::testing()) line += std::format("; beams {:.3f} ms a frame", frames ? std::exchange(beamTime, 0) / frames * 1000 : 0);
             line += std::format("; mod {:.2f} ms a frame, longest {:.1f}; {:.0f} frames a second, longest frame {:.0f} ms", frames ? spent / frames * 1000 : 0, longest * 1000, frames / std::max(0.001, now - countedFrom), longestFrame * 1000);
             spent = longest = longestFrame = 0; frames = 0; countedFrom = now;
             log(line);

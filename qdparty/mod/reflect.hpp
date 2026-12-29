@@ -19,15 +19,21 @@ inline Vec3 toVec(const FVector& v) { return {static_cast<float>(v.X()), static_
 inline FVector toUnreal(Vec3 v) { return FVector(v.x, v.y, v.z); }
 inline FRotator facing(float yaw) { return FRotator(0, yaw, 0); }
 
+// UE4SS looks through every setting or function of a class each time it is asked for one by name, which is slow
+// at this mod's rate. These remember the answer for each class.
+void* settingOf(UObject* o, const TCHAR* name);
+UFunction* functionOf(UObject* o, const TCHAR* name);
+template <class T> T* valueOf(UObject* o, const TCHAR* name) { return static_cast<T*>(settingOf(o, name)); }
+
 inline UObject* objectProperty(UObject* o, const TCHAR* name) {
-    auto** v = o ? o->GetValuePtrByPropertyNameInChain<UObject*>(name) : nullptr;
+    auto** v = o ? valueOf<UObject*>(o, name) : nullptr;
     return v ? *v : nullptr;
 }
 
 // A reflected call whose parameters are placed by name, so a changed layout is noticed instead of corrupting memory.
 class Call {
 public:
-    Call(UObject* on, const TCHAR* function) : self(on), fn(on ? on->GetFunctionByNameInChain(function) : nullptr) {
+    Call(UObject* on, const TCHAR* function) : self(on), fn(on ? functionOf(on, function) : nullptr) {
         if (fn) params.assign(static_cast<size_t>(fn->GetParmsSize()) + 16, 0);
     }
     template <class T> Call& set(const TCHAR* name, const T& v) { if (void* at = find(name, sizeof(T))) std::memcpy(at, &v, sizeof(T)); return *this; }

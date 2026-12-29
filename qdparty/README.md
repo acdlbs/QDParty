@@ -3,7 +3,7 @@
 Our own co-op mod for Queen's Domain: a UE4SS 4.0.0 C++ mod, written from scratch. It needs no other co-op mod and
 contains no code or files of one.
 
-## Status: 0.11.0, playable by design, not yet played by people on different PCs
+## Status: 0.12.0, playable by design, not yet played by people on different PCs
 
 | | |
 |---|---|
@@ -19,17 +19,20 @@ contains no code or files of one.
 | A connection that stops for some seconds | tried with 4 s of nothing: enemies wait in their places and go on where they should be. After 25 s of nothing the player is out of the session |
 | Traffic | host: about 25 KB/s to each player, 75 KB/s (0.6 Mbit/s) with four players; a joined player sends 3 KB/s. `qdparty.log` has ping, traffic and loss every 30 s |
 | Enemy attack animations in joined games | played at the moment they belong to; no failures in the test log, not yet judged by eye |
-| No hitches from the mod | 1-2 ms a frame; longest frame 17 ms at 110-140 frames a second |
+| No hitches from the mod | about 3 ms a frame with two copies of the game sharing one PC, a third of what the same test took before 0.12.0 sped it up |
 | Teammates move smoothly | over a simulated bad connection (about 155 ms ping, jitter, 3 % loss): typically 0.2 cm from where they really were, 99 % within 1.5 cm |
 | Going down and being raised | at no health you go down for 30 s (10 s less each time, at least 10); a teammate within 2.5 m raises you in 3 s to 40 % health. If nobody does, or nobody stands, it is the game's own Game Over. Seen with player 2 down and the host raising them; the other way round is not tested |
 | Doors, gates, levers, lifts, barricades and secret walls | opened for one, opened for all; players who join later are sent what was opened in the session (not tested). Seen for one secret wall, set off by a test; the other kinds use the same path but were not each tried. Your own save records it too. Quests, shops and boss records are never shared |
 | Dying and coming back | after Game Over, Continue kept player 2 in the session; Ctrl+F8 took them back to the host, where all 102 enemies nearby matched again. Ctrl+F8 does not work within 10 s of being hurt |
 | Saves are copied to `QDPartyBackups` when a session starts | tested with a dummy save |
 | Teammates' names, health and prompts on screen; a knight with helmet and axe that walks and swings | seen in screenshots |
-| Enemy shots | 8 arrows from a Mossy Archer flew at player 2, and player 2's copies were within 1 cm of the host's path at the same moment. Whether a shot hits is decided in the game of the player it hits. Arrows hurt player 2. Lasers and ground waves are not covered |
-| Bosses | player 2 started the fight, both games then had the same boss awake with the same health and stage, and it died in both: the green dragon and his rider, the red dragon, the bridge lord, the two blood lords, the fish wife and her guards, both Whale Kings, the Black Mage and his skeletons, the Necronomicon (from reading the book), the Executioner, the shrine boss, both pairs of castle robots and knights, the blood pool in the castle, the hellbat, and the Queen's first stage. Of the blood pool in the depths the fight and its knights matched, but the end was not followed in both. The blows were made by a test, so no boss has been fought by hand. The dragon was also fought by three, alike in all three games. Bosses have more health with more players (`BossHealthPerPlayer`, 0.6 each) |
-| Bosses, not tried | the Queen's change into Sipeha, both endings, the demon spider awake (it died in both games, but never fought), the iron and berserk lizards, and the rusted robot |
-| Bosses, decided in each game apart | the Queen's grab and the levers in her arena, and the Whale King's breakable legs and horn |
+| Enemy shots | 8 arrows from a Mossy Archer flew at player 2, and player 2's copies were within 1 cm of the host's path at the same moment. Whether a shot hits is decided in the game of the player it hits. Arrows hurt player 2. Ground waves are passed on the same way |
+| Beams and lasers | the host's beams are shown to everyone where they are aimed: the Looker's, the Wheeler's, the large rusted robot's and Sipeha's sweeping one appeared in both games. Starts within a few cm of each other; the far end of a fast sweep can be over a metre apart for a moment. Their sounds are not passed on |
+| Armour, parry shield and rings | a blow from the host's enemies is worked out by the game of the player it hits, with what that player wears. Tested: a weakened player lost exactly 1.5 times as much; a held shield, a half parry and a full parry took off 20 %, 60 % and everything; a full parry staggered the enemy in the host's game |
+| Bosses | player 2 started the fight, both games then had the same boss awake with the same health and stage, and it died in both: the green dragon and his rider, the red dragon, the bridge lord, the two blood lords, the fish wife and her guards, both Whale Kings, the Black Mage and his skeletons, the Necronomicon (from reading the book), the Executioner, the shrine boss, both pairs of castle robots and knights, the blood pool in the castle, the hellbat, the berserk and iron lizards, the demon spider, both forms of the Queen, and Sipeha. Of the blood pool in the depths the fight and its knights matched, but the end was not followed in both. The blows were made by a test, so no boss has been fought by hand. The dragon was also fought by three, alike in all three games. Bosses have more health with more players (`BossHealthPerPlayer`, 0.6 each) |
+| The endings | both endings, and the scene that leads on to Sipeha, began for both players when the Queen fell, and both players stood in Sipeha's arena after it. The test set the condition for the special sword itself. What comes after Sipeha is not tried |
+| Bosses, partly tried | the large rusted robot: woke for both, with the same health and lasers, but not fought to the end |
+| Parts of bosses | everybody's blows to the Whale King's legs and horn count together: player 2 brought him down, and the horn broke in both games. The Queen's orb can catch any player: player 2 was held, hurt and let go again while she fought on with the others |
 | Finishing a boss left on its knees | each player does it in their own game, and gets the reward and the record in their own save |
 | Boss-type attacks (fire puddles, ground attacks, fireballs) | six kinds set off by a test all appeared for player 2 |
 | Enemies a boss summons | one summoned by a test appeared for player 2; an enemy missing in one game is made again |
@@ -39,14 +42,13 @@ contains no code or files of one.
 | Menu (F9): host, join, invite, choose the save, leave | seen in screenshots, used with real key presses. Gamepad buttons and pasting an invitation are not tried |
 | Steam invitations and playing over Steam without opening a port | the mod finds Steam and lists online friends. **No invitation has been sent and no two Steam accounts have connected yet**: only tested against a pretend Steam in the core tests |
 | Poison, fire and other effects | poison, heavy, weaken, disease and knockdown from an enemy's blow reached player 2 when a test applied them; in boss fights the Whale King's knockdown and the fire of the Black Mage's skulls did so by themselves. Shots and puddles carry their effects too, seen once. Frost-like binding, curses, wounds and magic poison use the same path but were not each tried |
-| Items and chests | an item one player picks up from its place in the level goes to everyone who does not have it yet, once: tested both ways, and with both players taking the same one at the same moment. A chest opens for everyone, and each takes what is in it. What enemies drop is each player's own. `ShareItems=0` turns this off. If a key is used up on a chest, the others keep theirs |
-| Scenes | the skull ritual, begun by player 2, played for both, and each could skip it. The two scenes with Sipeha use the same path and are not tried. Only for players who are there too. Nobody watching a scene is attacked |
+| Items and chests | an item one player picks up from its place in the level goes to everyone who does not have it yet, once: tested both ways, and with both players taking the same one at the same moment. A chest opens for everyone, and each takes what is in it. What enemies drop is each player's own. `ShareItems=0` turns this off. A key that is used up on a chest is used up for everyone |
+| Scenes | the skull ritual, begun by player 2, played for both, and each could skip it. Sipeha's arrival and both endings did too; skipping those is not tried. Only for players who are there too. Nobody watching a scene is attacked |
 | Going to a teammate far away (Ctrl+F8) | loads the part of the map they are in first, and waits up to a minute for it. Tested between two areas |
 
 Not tested: two real PCs, a real internet connection. With four players only fighting ordinary enemies was tried.
 
-Known gap, from reading the game's code: when an enemy's melee blow hits a joined player, the host's game works out the
-damage, so that player's own armour and parry shield have no part in it.
+Known gaps: the sounds of beams, and what enemies drop is each player's own.
 
 ## Try it
 
@@ -87,5 +89,4 @@ For tests, `QDPARTY_INI` points a copy of the game at its own settings, which ma
 ## Roadmap
 
 1. Play it with two people on two PCs over Steam, and fix what that shows.
-2. The Queen's two endings and Sipeha, with a real play-through up to them.
-3. The bosses' special attacks listed above as decided in each game apart.
+2. A real play-through to the end, with bosses fought by hand.

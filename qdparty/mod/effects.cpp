@@ -1,9 +1,37 @@
 // Poison, fire, heavy, knockdowns and the rest: what a hit does besides its damage. The game keeps these as tags on
 // the damage. They are read from there, sent as a short list, and given to a player by the game's own functions.
 #include "reflect.hpp"
+#include <unordered_map>
 #include <Unreal/Property/FStructProperty.hpp>
 
 namespace qdp {
+namespace {
+struct Members {
+    FName name; UObject* outer = nullptr; // a class can be unloaded and its place reused by another
+    std::unordered_map<StringType, int32> settings; // -1: it has none of that name
+    std::unordered_map<StringType, FWeakObjectPtr> functions;
+};
+Members& membersOf(UObject* o) {
+    thread_local std::unordered_map<UClass*, Members> known;
+    UClass* c = o->GetClassPrivate();
+    Members& m = known[c];
+    if (m.outer != c->GetOuterPrivate() || m.name != c->GetNamePrivate()) m = {c->GetNamePrivate(), c->GetOuterPrivate(), {}, {}};
+    return m;
+}
+} // namespace
+void* settingOf(UObject* o, const TCHAR* name) {
+    auto [it, fresh] = membersOf(o).settings.try_emplace(name, -1);
+    if (fresh) if (FProperty* p = o->GetPropertyByNameInChain(name)) it->second = p->GetOffset_Internal();
+    return it->second < 0 ? nullptr : reinterpret_cast<uint8_t*>(o) + it->second;
+}
+UFunction* functionOf(UObject* o, const TCHAR* name) {
+    auto& f = membersOf(o).functions[name];
+    if (UObject* known = f.Get()) return static_cast<UFunction*>(known);
+    UFunction* found = o->GetFunctionByNameInChain(name);
+    if (found) f = FWeakObjectPtr(found);
+    return found;
+}
+
 namespace {
 struct RawArray { const uint8_t* data; int32 num, max; };
 // The engine's TMap<tag, number>: elements with a bit each that says whether it is in use.

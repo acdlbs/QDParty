@@ -42,7 +42,7 @@ UObject* loadAsset(const TCHAR* path) {
 UObject* gameplayStatics() { return UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Engine.Default__GameplayStatics")); }
 uint32_t nameHash(const StringType& s) { uint32_t h = 2166136261u; for (auto c : s) h = (h ^ static_cast<uint32_t>(c)) * 16777619u; return h; } // FNV-1a
 uint32_t hashOf(UObject* o) { return nameHash(o->GetFullName()); }
-bool setObject(UObject* o, const TCHAR* name, UObject* value) { auto** v = o ? o->GetValuePtrByPropertyNameInChain<UObject*>(name) : nullptr; if (v) *v = value; return v != nullptr; }
+bool setObject(UObject* o, const TCHAR* name, UObject* value) { auto** v = o ? valueOf<UObject*>(o, name) : nullptr; if (v) *v = value; return v != nullptr; }
 Transform placed(Vec3 pos, Vec3 rot, Vec3 scale) {
     const float r = 3.14159265f / 360.f; // half, in radians
     const float sp = std::sin(rot.x * r), cp = std::cos(rot.x * r), sy = std::sin(rot.y * r), cy = std::cos(rot.y * r), sr = std::sin(rot.z * r), cr = std::cos(rot.z * r);
@@ -81,7 +81,7 @@ Game::Took Game::hurtLocalPlayer(double now, const Hurt& hurt, UObject* by, floa
     lost = 0;
     // As the game does it for its own hits: nothing hurts someone who lies on the ground, fell, or watches a scene.
     if (!p || (flag(p, STR("KnockedDown")) && !(hurt.flags & Hurt::EvenDown)) || (flag(p, STR("HasPitInvincibility")) && !(hurt.flags & Hurt::EvenFallen)) || flag(p, STR("IsDead")) || objectProperty(p, STR("CurrentCutsceneManager"))) return Took::Nothing;
-    const auto* h = p->GetValuePtrByPropertyNameInChain<float>(STR("Health"));
+    const auto* h = valueOf<float>(p, STR("Health"));
     const float before = h ? *h : 0;
     bool landed = false;
     if (hurt.flags & Hurt::Struck && hurt.amount > 0) {
@@ -263,7 +263,7 @@ std::optional<std::filesystem::path> Game::backUpSaves() {
     return e ? std::nullopt : std::optional(to);
 }
 
-void Game::setHealth(double now, float health) { if (AActor* p = pawn(now)) if (auto* h = p->GetValuePtrByPropertyNameInChain<float>(STR("Health"))) *h = health; }
+void Game::setHealth(double now, float health) { if (AActor* p = pawn(now)) if (auto* h = valueOf<float>(p, STR("Health"))) *h = health; }
 
 void Game::stepForward(double now, float distance) {
     AActor* p = pawn(now);
@@ -279,12 +279,12 @@ std::optional<LocalPlayer> Game::localPlayer(double now) {
     LocalPlayer s;
     s.pos = toVec(p->K2_GetActorLocation());
     s.yaw = static_cast<float>(p->K2_GetActorRotation().GetYaw());
-    if (const auto* h = p->GetValuePtrByPropertyNameInChain<float>(STR("Health"))) s.health = *h;
-    if (const auto* h = p->GetValuePtrByPropertyNameInChain<float>(STR("BaseHealth"))) s.maxHealth = std::max(*h, s.health);
+    if (const auto* h = valueOf<float>(p, STR("Health"))) s.health = *h;
+    if (const auto* h = valueOf<float>(p, STR("BaseHealth"))) s.maxHealth = std::max(*h, s.health);
     Call velocity(p, STR("GetVelocity"));
     struct F3 { float x, y, z; };
     if (velocity.run()) { const auto v = velocity.get<F3>(STR("ReturnValue")); s.vel = {v.x, v.y, v.z}; }
-    if (const auto* at = p->GetValuePtrByPropertyNameInChain<float>(STR("LastAttackTime"))) s.lastAttack = *at;
+    if (const auto* at = valueOf<float>(p, STR("LastAttackTime"))) s.lastAttack = *at;
     Call falling(objectProperty(p, STR("CharacterMovement")), STR("IsFalling"));
     s.watching = objectProperty(p, STR("CurrentCutsceneManager")) != nullptr || flag(p, STR("Grabbed")); // the Queen's orb: a scene of its own
     if (falling.run()) s.falling = falling.get<bool>(STR("ReturnValue"));
@@ -392,10 +392,10 @@ void TeammateBody::remove() {
 }
 
 constexpr float kEnemyRange = 10'000.f; // 100 m around any player
-bool flag(UObject* o, const TCHAR* name) { const auto* b = o->GetValuePtrByPropertyNameInChain<bool>(name); return b && *b; }
+bool flag(UObject* o, const TCHAR* name) { const auto* b = valueOf<bool>(o, name); return b && *b; }
 namespace {
-void setAIDisabled(UObject* enemy, bool disabled) { if (auto* b = enemy->GetValuePtrByPropertyNameInChain<bool>(STR("bIsAIDisabled"))) *b = disabled; }
-float* hpOf(UObject* enemy) { return enemy->GetValuePtrByPropertyNameInChain<float>(STR("HP")); }
+void setAIDisabled(UObject* enemy, bool disabled) { if (auto* b = valueOf<bool>(enemy, STR("bIsAIDisabled"))) *b = disabled; }
+float* hpOf(UObject* enemy) { return valueOf<float>(enemy, STR("HP")); }
 UObject* animInstance(UObject* enemy) {
     Call get(objectProperty(enemy, STR("Mesh")), STR("GetAnimInstance"));
     return get.run() ? get.get<UObject*>(STR("ReturnValue")) : nullptr;
@@ -660,9 +660,9 @@ std::vector<Stage> Enemies::stages() {
     std::vector<Stage> out;
     for (auto& [id, s] : seen) if (UObject* e = s.enemy.Get(); e && inBossFight(e)) {
         Stage n; n.id = id;
-        if (const auto* v = e->GetValuePtrByPropertyNameInChain<int32>(STR("CurrentStateIndex"))) n.state = std::clamp(*v, 0, 20);
-        if (const auto* v = e->GetValuePtrByPropertyNameInChain<int32>(STR("CurrentSubState"))) n.part = std::clamp(*v, 0, 20);
-        if (const auto* v = e->GetValuePtrByPropertyNameInChain<float>(STR("SpecialSwordTriggerHP"))) n.special = *v < 0;
+        if (const auto* v = valueOf<int32>(e, STR("CurrentStateIndex"))) n.state = std::clamp(*v, 0, 20);
+        if (const auto* v = valueOf<int32>(e, STR("CurrentSubState"))) n.part = std::clamp(*v, 0, 20);
+        if (const auto* v = valueOf<float>(e, STR("SpecialSwordTriggerHP"))) n.special = *v < 0;
         n.horn = flag(e, STR("HornBroken"));
         auto& was = told[id];
         if (was.state == n.state && was.part == n.part && was.special == n.special && was.horn == n.horn) continue;
@@ -693,7 +693,7 @@ std::string Enemies::trial(const std::string& what, AActor* me, Vec3 at) {
     if (what == "wound") { // the fight's next stage is one blow away
         for (auto& [id, s] : seen) if (UObject* e = s.enemy.Get(); e && inBossFight(e) && !flag(e, STR("bDead"))) if (float* hp = hpOf(e)) *hp *= 0.35f;
         for (auto& [id, t] : tracks) if (UObject* e = t.enemy.Get(); e && t.boss && t.driven && t.awake) {
-            if (auto* last = e->GetValuePtrByPropertyNameInChain<float>(STR("LastHitStaggerDamage"))) *last = 1000;
+            if (auto* last = valueOf<float>(e, STR("LastHitStaggerDamage"))) *last = 1000;
             Call(e, STR("DamageHP")).set(STR("ReceivedHPDamage"), 50.f).run(); return "struck " + describe(id);
         }
         return "wounded the boss";
@@ -718,7 +718,7 @@ std::string Enemies::trial(const std::string& what, AActor* me, Vec3 at) {
             const auto n = o->GetName(); uint32_t id = 0;
             for (auto& [i, t] : seen) if (t.enemy.Get() == o) id = i;
             for (auto& [i, t] : tracks) if (t.enemy.Get() == o) id = i;
-            out += "\n    " + std::string(n.begin(), n.end()) + " id " + std::to_string(id) + (flag(o, STR("bDead")) ? " dead" : " alive") + " hp " + std::to_string(hpOf(o) ? int(*hpOf(o)) : -1) + (flag(o, STR("bAggrod")) ? " awake" : " asleep") + (inBossFight(o) ? " boss stage " + std::to_string(o->GetValuePtrByPropertyNameInChain<int32>(STR("CurrentStateIndex")) ? *o->GetValuePtrByPropertyNameInChain<int32>(STR("CurrentStateIndex")) : -1) : "") + (flag(o, STR("RidingDragon")) ? " riding" : "") + (objectProperty(o, STR("OwningSpawner")) ? "" : " no spawner") + " at " + std::to_string(int((p - at).length()));
+            out += "\n    " + std::string(n.begin(), n.end()) + " id " + std::to_string(id) + (flag(o, STR("bDead")) ? " dead" : " alive") + " hp " + std::to_string(hpOf(o) ? int(*hpOf(o)) : -1) + (flag(o, STR("bAggrod")) ? " awake" : " asleep") + (inBossFight(o) ? " boss stage " + std::to_string(valueOf<int32>(o, STR("CurrentStateIndex")) ? *valueOf<int32>(o, STR("CurrentStateIndex")) : -1) : "") + (flag(o, STR("RidingDragon")) ? " riding" : "") + (objectProperty(o, STR("OwningSpawner")) ? "" : " no spawner") + " at " + std::to_string(int((p - at).length()));
         }
         return out;
     }
@@ -920,11 +920,11 @@ void Enemies::follow(double now, uint32_t level, Vec3 me) {
                 // The boss's health bar and music come with its waking up, which its resting AI does not do here.
                 if (const bool awake = t.awake && (t.at - me).length() < 8000; t.boss && awake != t.shownAwake) {
                     if (Call(e, awake ? STR("Aggrod") : STR("ForceUnaggro")).run()) t.shownAwake = awake;
-                    if (awake) if (auto* a = e->GetValuePtrByPropertyNameInChain<bool>(STR("bAggrod"))) *a = true;
+                    if (awake) if (auto* a = valueOf<bool>(e, STR("bAggrod"))) *a = true;
                 }
                 if (const auto st = stage.find(it->first); st != stage.end() && now >= t.nextStage) {
-                    const auto* state = e->GetValuePtrByPropertyNameInChain<int32>(STR("CurrentStateIndex"));
-                    const auto* part = e->GetValuePtrByPropertyNameInChain<int32>(STR("CurrentSubState"));
+                    const auto* state = valueOf<int32>(e, STR("CurrentStateIndex"));
+                    const auto* part = valueOf<int32>(e, STR("CurrentSubState"));
                     if (state && *state != st->second.state) { // the last boss turns into another; the rest only go on differently
                         if (st->second.state > *state && e->GetFunctionByNameInChain(STR("DoStateTransition"))) { t.nextStage = now + 20; Call(e, STR("DoStateTransition")).run(); }
                         else { t.nextStage = now + 1; Call(e, STR("SetCurrentStateIndex")).set(STR("State"), st->second.state).run(); }
@@ -936,20 +936,20 @@ void Enemies::follow(double now, uint32_t level, Vec3 me) {
                     float* hp = hpOf(e); const float had = hp ? *hp : 0;
                     Call(e, STR("DoHornBreak")).run();
                     if (hp) *hp = had;
-                    if (auto* last = e->GetValuePtrByPropertyNameInChain<float>(STR("LastHitStaggerDamage"))) *last = 0;
-                    if (auto* stacks = e->GetValuePtrByPropertyNameInChain<float>(STR("StaggerStacks"))) *stacks = 0;
+                    if (auto* last = valueOf<float>(e, STR("LastHitStaggerDamage"))) *last = 0;
+                    if (auto* stacks = valueOf<float>(e, STR("StaggerStacks"))) *stacks = 0;
                 }
                 if (float* hp = hpOf(e)) {
-                    float* sword = e->GetValuePtrByPropertyNameInChain<float>(STR("SpecialSwordTriggerHP"));
+                    float* sword = valueOf<float>(e, STR("SpecialSwordTriggerHP"));
                     // Counters of the Whale King's: only the host's may run out.
-                    float* legs = e->GetValuePtrByPropertyNameInChain<float>(STR("CurrentLegHealth"));
-                    float* horn = e->GetValuePtrByPropertyNameInChain<float>(STR("CurrentHornHealth"));
-                    float* last = e->GetValuePtrByPropertyNameInChain<float>(STR("LastHitStaggerDamage"));
+                    float* legs = valueOf<float>(e, STR("CurrentLegHealth"));
+                    float* horn = valueOf<float>(e, STR("CurrentHornHealth"));
+                    float* last = valueOf<float>(e, STR("LastHitStaggerDamage"));
                     if (t.hp >= 0 && *hp >= t.hp - 0.01f && last && *last > 0 && onHit) { // off balance, not hurt: a parry
                         ++hits;
                         onHit({it->first, 0, std::clamp(*last, 0.f, 100'000.f)});
                         *last = 0;
-                        if (auto* stacks = e->GetValuePtrByPropertyNameInChain<float>(STR("StaggerStacks"))) *stacks = 0;
+                        if (auto* stacks = valueOf<float>(e, STR("StaggerStacks"))) *stacks = 0;
                     }
                     if (t.hp < 0 && last) *last = 0; // from before
                     if (t.hp >= 0 && *hp < t.hp - 0.01f) { // this player hurt it
@@ -959,7 +959,7 @@ void Enemies::follow(double now, uint32_t level, Vec3 me) {
                             onHit({it->first, lost, last ? std::clamp(*last, 0.f, 100'000.f) : 0.f, sword && t.sword ? std::clamp(*t.sword - *sword, 0.f, 100'000.f) : 0.f,
                                    legs && t.parts ? std::clamp(kParts - *legs, 0.f, kParts) : 0.f, horn && t.parts ? std::clamp(kParts - *horn, 0.f, kParts) : 0.f});
                             if (last) *last = 0;
-                            if (auto* stacks = e->GetValuePtrByPropertyNameInChain<float>(STR("StaggerStacks"))) *stacks = 0;
+                            if (auto* stacks = valueOf<float>(e, STR("StaggerStacks"))) *stacks = 0;
                         }
                     }
                     // The host's number is the true one, less this player's hits it does not have yet.
@@ -987,7 +987,7 @@ void Enemies::follow(double now, uint32_t level, Vec3 me) {
                 // Its legs move by its own speed, which nothing else sets while its AI rests.
                 if (UObject* legs = objectProperty(e, STR("CharacterMovement"))) {
                     struct F3 { float x, y, z; };
-                    if (auto* v = legs->GetValuePtrByPropertyNameInChain<F3>(STR("Velocity"))) *v = {want.vel.x, want.vel.y, want.vel.z};
+                    if (auto* v = valueOf<F3>(legs, STR("Velocity"))) *v = {want.vel.x, want.vel.y, want.vel.z};
                 }
             }
         }
@@ -1088,24 +1088,24 @@ std::pair<UObject*, float> Enemies::takeHit(const EnemyHit& hit, Vec3 player) {
     const float max = health.run() ? health.get<float>(STR("Max")) : 0;
     Call(e, STR("Force Aggro")).run();
     if (hit.amount > 0 && !Call(e, STR("DamageHP")).set(STR("ReceivedHPDamage"), hit.amount).run()) return {nullptr, 0.f};
-    if (auto* legs = e->GetValuePtrByPropertyNameInChain<float>(STR("CurrentLegHealth")); legs && hit.legs > 0) *legs -= hit.legs;
-    if (auto* horn = e->GetValuePtrByPropertyNameInChain<float>(STR("CurrentHornHealth")); horn && hit.horn > 0) *horn -= hit.horn;
-    if (auto* sword = e->GetValuePtrByPropertyNameInChain<float>(STR("SpecialSwordTriggerHP"))) *sword -= hit.special;
+    if (auto* legs = valueOf<float>(e, STR("CurrentLegHealth")); legs && hit.legs > 0) *legs -= hit.legs;
+    if (auto* horn = valueOf<float>(e, STR("CurrentHornHealth")); horn && hit.horn > 0) *horn -= hit.horn;
+    if (auto* sword = valueOf<float>(e, STR("SpecialSwordTriggerHP"))) *sword -= hit.special;
     if (hit.amount > 0) tellOfHit(e, hit.amount);
     // DamageHP only counts down; the game's own hits then kill. Everyone gets a kill's rewards in their own game.
     if (const float* hp = hpOf(e); hp && *hp <= 0 && !flag(e, STR("bDead"))) Call(e, STR("Kill")).run();
-    if (!flag(e, STR("bDead"))) if (auto* stacks = e->GetValuePtrByPropertyNameInChain<float>(STR("StaggerStacks")); stacks && hit.stagger > 0) {
+    if (!flag(e, STR("bDead"))) if (auto* stacks = valueOf<float>(e, STR("StaggerStacks")); stacks && hit.stagger > 0) {
         Call(e, STR("ResetStaggerDegen")).run();
         UObject* data = objectProperty(e, STR("Data"));
-        const auto* limit = data ? data->GetValuePtrByPropertyNameInChain<float>(STR("StaggerStacks")) : nullptr;
+        const auto* limit = data ? valueOf<float>(data, STR("StaggerStacks")) : nullptr;
         *stacks += hit.stagger;
         if (limit && *stacks >= *limit) { Call(e, STR("StartStagger")).run(); *stacks = 0; ++staggers; }
     }
     if (hit.amount > 0) hitSteps(e);
     // As its own function for hits does it after each one.
     if (!flag(e, STR("bDead"))) {
-        const auto* horn = e->GetValuePtrByPropertyNameInChain<float>(STR("CurrentHornHealth"));
-        const auto* legs = e->GetValuePtrByPropertyNameInChain<float>(STR("CurrentLegHealth"));
+        const auto* horn = valueOf<float>(e, STR("CurrentHornHealth"));
+        const auto* legs = valueOf<float>(e, STR("CurrentLegHealth"));
         if (hit.horn > 0 && horn && *horn < 0 && flag(e, STR("CurrentStaggerIsKnockdown")) && !flag(e, STR("HornBroken"))) Call(e, STR("TryHornBreak")).run();
         if (hit.legs > 0 && legs && *legs < 0 && !flag(e, STR("DoingPhaseAttack")) && !flag(e, STR("SlidingOnBelly"))) Call(e, STR("TryLegStagger")).run();
     }
@@ -1189,7 +1189,7 @@ void Targeting::see(UObject* enemy, Choice& c, UObject* body, float distance) {
     if (!c.sightOurs) { Call(sight, STR("SetComponentTickEnabled")).set(STR("bEnabled"), false).run(); c.sightOurs = true; }
     // 30 m is a guess. On the enemies tried, SeenPlayerRange and the component's SeenRange are both 1, so neither
     // is the distance; how the game works it out (GetLOSParams?) is still to be found.
-    const auto* range = enemy->GetValuePtrByPropertyNameInChain<float>(STR("SeenPlayerRange"));
+    const auto* range = valueOf<float>(enemy, STR("SeenPlayerRange"));
     const bool close = distance <= (range && *range > 100 ? *range : 3000.f);
     bool clear = false;
     if (close) {
@@ -1197,7 +1197,7 @@ void Targeting::see(UObject* enemy, Choice& c, UObject* body, float distance) {
         look.set(STR("Other"), body);
         clear = look.run() && look.get<bool>(STR("ReturnValue"));
     }
-    auto put = [&](const TCHAR* name, bool v) { if (auto* b = sight->GetValuePtrByPropertyNameInChain<bool>(name)) *b = v; };
+    auto put = [&](const TCHAR* name, bool v) { if (auto* b = valueOf<bool>(sight, name)) *b = v; };
     put(STR("bTargetIsInRange"), close);
     put(STR("bHasLOS"), clear);
     put(STR("bCanSeeTarget"), close && clear);
@@ -1401,7 +1401,7 @@ namespace {
 struct F3 { float x, y, z; };
 Vec3 shotVelocity(UObject* shot) {
     UObject* m = objectProperty(shot, STR("ProjectileMovement"));
-    const auto* v = m ? m->GetValuePtrByPropertyNameInChain<F3>(STR("Velocity")) : nullptr;
+    const auto* v = m ? valueOf<F3>(m, STR("Velocity")) : nullptr;
     return v ? Vec3{v->x, v->y, v->z} : Vec3{};
 }
 FRotator along(Vec3 v) {
@@ -1527,7 +1527,7 @@ void Shots::follow(Game& game, double now, double show, uint32_t level, Enemies&
                 // The host's hit a wall, or another player. Fly on: here it meets that wall itself, or, if it was
                 // this player and they were out of its way, goes past.
                 if (UObject* m = objectProperty(a, STR("ProjectileMovement"))) {
-                    if (auto* v = m->GetValuePtrByPropertyNameInChain<F3>(STR("Velocity"))) *v = {way.x, way.y, way.z};
+                    if (auto* v = valueOf<F3>(m, STR("Velocity"))) *v = {way.x, way.y, way.z};
                     if (auto* p = m->GetPropertyByNameInChain(STR("bIsHomingProjectile")); p && p->GetClass().GetName() == STR("BoolProperty")) static_cast<FBoolProperty*>(p)->SetPropertyValueInContainer(m, false); // it had its chance
                     Call(m, STR("SetComponentTickEnabled")).set(STR("bEnabled"), true).run();
                 }
@@ -1593,7 +1593,7 @@ void Targeting::update(Game& game, double now, const std::array<Player, kMaxPlay
             log(STR("enemies can fight player ") + std::to_wstring(i + 1));
         }
         FHitResult hit{};
-        if (auto* h = body->GetValuePtrByPropertyNameInChain<float>(STR("Health"))) {
+        if (auto* h = valueOf<float>(body, STR("Health"))) {
             // Only a gauge of the damage done. It must never run out: the game would take the body's death for the
             // host's own and end the host's game.
             // What it lost says that a blow counted; how strong it was before anybody's armour was noted when it was struck.
@@ -1633,7 +1633,7 @@ void Targeting::update(Game& game, double now, const std::array<Player, kMaxPlay
         const bool attacking = flag(e, STR("bIsAttacking"));
         if (attacking && !c.attacking && c.player >= 0) ++(c.player ? attacks : attacksOnHost);
         c.attacking = attacking;
-        if (auto** t = e->GetValuePtrByPropertyNameInChain<UObject*>(STR("TargetPlayer")); t && c.player >= 0) *t = c.player ? bodies[static_cast<size_t>(c.player)].Get() : host;
+        if (auto** t = valueOf<UObject*>(e, STR("TargetPlayer")); t && c.player >= 0) *t = c.player ? bodies[static_cast<size_t>(c.player)].Get() : host;
         see(e, c, c.player > 0 ? bodies[static_cast<size_t>(c.player)].Get() : nullptr, c.player > 0 ? who[static_cast<size_t>(c.player)].distance : 0);
     }
     std::erase_if(choices, [&](const auto& x) { return now - x.second.seen > 5; });
@@ -1660,7 +1660,7 @@ bool Targeting::fighting(int player) const {
 void Targeting::stop() {
     UObject* host = hostPawn.Get();
     for (auto& [e, c] : choices) if (UObject* o = c.enemy.Get()) see(o, c, nullptr, 0);
-    for (auto& [e, c] : choices) if (UObject* o = c.enemy.Get()) if (auto** t = o->GetValuePtrByPropertyNameInChain<UObject*>(STR("TargetPlayer"))) *t = host;
+    for (auto& [e, c] : choices) if (UObject* o = c.enemy.Get()) if (auto** t = valueOf<UObject*>(o, STR("TargetPlayer"))) *t = host;
     choices.clear();
     for (auto& b : bodies) { if (auto* a = static_cast<AActor*>(b.Get())) a->K2_DestroyActor(); b.Reset(); }
 }
@@ -1670,12 +1670,12 @@ std::string Targeting::awake() const {
     for (auto& [e, c] : choices) if (UObject* o = c.enemy.Get(); o && flag(o, STR("bAggrod"))) {
         const auto n = o->GetName();
         s += " [" + std::string(n.begin(), n.end()) + " on player " + std::to_string(c.player + 1);
-        for (const auto* i : {STR("CurrentStateIndex"), STR("CurrentSubState")}) if (auto* v = o->GetValuePtrByPropertyNameInChain<int>(i)) s += " " + std::to_string(*v);
+        for (const auto* i : {STR("CurrentStateIndex"), STR("CurrentSubState")}) if (auto* v = valueOf<int>(o, i)) s += " " + std::to_string(*v);
         for (const auto* b : {STR("bPlayerIsSeen"), STR("bIsChasing"), STR("bIsAttacking"), STR("bInRecoveryTime"), STR("bIsAIDisabled"), STR("bIsStaggered")}) s += flag(o, b) ? " 1" : " 0";
         Call blocked(o, STR("IsAIBlocked")); if (blocked.run()) s += blocked.get<bool>(STR("ReturnValue")) ? " blocked" : " free";
         Call can(o, STR("Can See Target Player")); if (can.run()) s += can.get<bool>(STR("CanSeePlayer")) ? " sees" : " blind";
         Call dist(o, STR("GetDistanceToPlayerForAI")); if (dist.run()) s += " d3 " + std::to_string(int(dist.get<float>(STR("Dist3D")))) + " d2 " + std::to_string(int(dist.get<float>(STR("Dist2D"))));
-        if (auto* r = o->GetValuePtrByPropertyNameInChain<float>(STR("SeenPlayerRange"))) s += " range " + std::to_string(int(*r));
+        if (auto* r = valueOf<float>(o, STR("SeenPlayerRange"))) s += " range " + std::to_string(int(*r));
         s += "]";
     }
     return s;

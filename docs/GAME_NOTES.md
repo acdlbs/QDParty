@@ -40,3 +40,12 @@ From the game's own class data and test runs with two copies of the game (see [`
 - The engine's object list grows by a few entries almost every frame. A search spread over frames has to start again when
   it reaches the end it had, not when it reaches the end there is now.
 - Asking an enemy `CanUseAttack` while it is still being set up crashes the game.
+
+## Beams, blows and the end of the game
+
+- A beam is a Niagara component the enemy or its attack object keeps in a setting (`...Laser`, `...FX`, `...Beam`). Where
+  it points is in the component's `OverrideParameters`.
+- A player's armour, parry and rings are all applied in the player's own `TryApplyDamage`.
+- When the Queen falls, `CurrentStateIndex` and `SpecialSwordTriggerHP` (below 0 when the special sword has done enough)
+  decide what follows: ending 1, her second form, ending 2, or Sipeha. The counter starts over with the second form.
+- Looking a setting or function up by name goes through all of the class, one by one. Remember the answer per class.

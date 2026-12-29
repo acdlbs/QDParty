@@ -391,7 +391,7 @@ void Rules::start(bool host) {
                     uint8_t flags = flagsIn(damage, type);
                     float amount = amountIn(damage, type);
                     if (!striker || !flags || !(amount > 0)) return; // the body's lost health tells of it
-                    if (const auto* sick = striker->GetValuePtrByPropertyNameInChain<float>(STR("DiseaseDamageDebuff"))) amount *= std::clamp(1 - *sick, 0.f, 1.f);
+                    if (const auto* sick = valueOf<float>(striker, STR("DiseaseDamageDebuff"))) amount *= std::clamp(1 - *sick, 0.f, 1.f);
                     Vec3 off;
                     if (*valid) { flags |= Hurt::Blockable; off = *reinterpret_cast<const Vec3*>(from) - toVec(striker->K2_GetActorLocation()); }
                     if (amount > 0) r->onStrike(self, applier, std::min(amount, 100'000.f), flags, off);

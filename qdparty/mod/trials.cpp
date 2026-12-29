@@ -9,7 +9,7 @@ std::string plain(const StringType& s) { return std::string(s.begin(), s.end());
 Vec3 placeOf(UObject* o) { // also in a part of the map that is not shown, where the engine itself says 0,0,0
     if (const Vec3 v = toVec(static_cast<AActor*>(o)->K2_GetActorLocation()); v.length() > 1) return v;
     UObject* root = objectProperty(o, STR("RootComponent"));
-    const auto* v = root ? root->GetValuePtrByPropertyNameInChain<Vec3>(STR("RelativeLocation")) : nullptr;
+    const auto* v = root ? valueOf<Vec3>(root, STR("RelativeLocation")) : nullptr;
     return v ? *v : Vec3{};
 }
 std::string where(Vec3 v) { return std::to_string(int(v.x)) + " " + std::to_string(int(v.y)) + " " + std::to_string(int(v.z)); }
@@ -65,7 +65,7 @@ std::string tryOut(const std::string& all, AActor* me, Vec3 at) {
         std::vector<UObject*> found; UObjectGlobals::FindAllOf(STR("LevelStreaming"), found);
         std::string s = "parts of the map: " + std::to_string(found.size());
         for (auto* o : found) {
-            const auto* t = o->GetValuePtrByPropertyNameInChain<Transform>(STR("LevelTransform"));
+            const auto* t = valueOf<Transform>(o, STR("LevelTransform"));
             s += "\n    " + plain(o->GetName()) + " " + (flag(o, STR("bShouldBeLoaded")) ? "loaded" : "not loaded") + (t ? " at " + where({t->position[0], t->position[1], t->position[2]}) : "");
         }
         return s;
@@ -85,7 +85,7 @@ std::string tryOut(const std::string& all, AActor* me, Vec3 at) {
             if (!goal) return "no spawner" + tail;
             v = placeOf(goal) + Vec3{500, 0, 150};
         }
-        if (auto* h = me->GetValuePtrByPropertyNameInChain<float>(STR("Health"))) *h = 100'000; // to see the whole fight
+        if (auto* h = valueOf<float>(me, STR("Health"))) *h = 100'000; // to see the whole fight
         if (what == "to") {
             const auto part = plain(goal->GetOuterPrivate()->GetOuterPrivate()->GetName());
             std::vector<UObject*> lists, managers; UObjectGlobals::FindAllOf(STR("FS_LevelList"), lists); UObjectGlobals::FindAllOf(STR("FS_LevelManager"), managers);
@@ -145,7 +145,7 @@ std::string tryOut(const std::string& all, AActor* me, Vec3 at) {
     if (what == "attack") { // <class> <number>: one of its attacks, now
         const auto cut = arg.find(' '); const int32 n = cut == std::string::npos ? 0 : std::atoi(arg.c_str() + cut);
         UObject* o = closest(StringType(arg.begin(), arg.begin() + static_cast<ptrdiff_t>(std::min(cut, arg.size()))).c_str(), at, [](UObject* x) { return !flag(x, STR("bDead")); });
-        if (auto* v = o ? o->GetValuePtrByPropertyNameInChain<int32>(STR("SelectedAttackConfig")) : nullptr) *v = n;
+        if (auto* v = o ? valueOf<int32>(o, STR("SelectedAttackConfig")) : nullptr) *v = n;
         return (o && Call(o, STR("AttemptAttack")).set(STR("AutoChosenAttack"), n).run() ? "attacks:" : "could not attack:") + tail;
     }
     if (what == "book") { // the Necronomicon's arena
@@ -155,7 +155,7 @@ std::string tryOut(const std::string& all, AActor* me, Vec3 at) {
         for (const auto* n : {STR("InteractBox"), STR("EaterLoc"), STR("BookBlockerBox")}) { Call c(objectProperty(o, n), STR("GetCollisionEnabled")); s += " " + plain(n) + (c.run() && c.get<uint8_t>(STR("ReturnValue")) ? " solid" : " open"); }
         Call shut(objectProperty(o, STR("Door")), STR("GetActorEnableCollision"));
         struct List { UObject** data; int32 num, max; };
-        const auto* list = o->GetValuePtrByPropertyNameInChain<List>(STR("BossFightActivatables"));
+        const auto* list = valueOf<List>(o, STR("BossFightActivatables"));
         return s + ", to wake " + std::to_string(list ? list->num : -1) + ", door " + (shut.run() && shut.get<bool>(STR("ReturnValue")) ? "there" : "not there");
     }
     if (what == "lock") { // the nearest chest gets a lock for what this player picked up last
@@ -164,35 +164,35 @@ std::string tryOut(const std::string& all, AActor* me, Vec3 at) {
         get.set(STR("__WorldContext"), static_cast<UObject*>(me));
         UObject* save = get.run() ? get.get<UObject*>(STR("Save")) : nullptr;
         struct Item { UObject* what; int32 count, pad, next, index; }; struct List { Item* data; int32 num, max; };
-        const auto* items = save ? save->GetValuePtrByPropertyNameInChain<List>(STR("InventoryContents")) : nullptr;
+        const auto* items = save ? valueOf<List>(save, STR("InventoryContents")) : nullptr;
         UObject* key = nullptr;
         for (int32 i = 0; items && i < items->num; ++i) if (items->data[i].what && items->data[i].count > 0 && items->data[i].count < 1000) key = items->data[i].what;
-        auto* uses = o ? o->GetValuePtrByPropertyNameInChain<bool>(STR("ConsumeKey")) : nullptr;
+        auto* uses = o ? valueOf<bool>(o, STR("ConsumeKey")) : nullptr;
         if (!key || !uses) return "nothing to lock";
         *uses = true; setObject(o, STR("RequiredKey"), key);
         return "locked " + plain(o->GetName()) + " for " + plain(key->GetName());
     }
     if (what == "sword") { // the Queen hurt enough by the one weapon that leads on to Sipeha
         UObject* o = closest(STR("Queen_BP_C"), at, [](UObject*) { return true; });
-        auto* v = o ? o->GetValuePtrByPropertyNameInChain<float>(STR("SpecialSwordTriggerHP")) : nullptr;
+        auto* v = o ? valueOf<float>(o, STR("SpecialSwordTriggerHP")) : nullptr;
         if (v) *v = -1;
         return v ? "the sword has done its part" : "no Queen";
     }
     if (what == "state") { // of this player and the nearest Queen or Whale King
-        const auto* h = me->GetValuePtrByPropertyNameInChain<float>(STR("Health"));
+        const auto* h = valueOf<float>(me, STR("Health"));
         std::string s = "state: health " + std::to_string(int(h ? *h : -1)) + (flag(me, STR("Grabbed")) ? ", grabbed" : "") + (flag(me, STR("KnockedDown")) ? ", on the ground" : "") + " at " + where(at);
         if (UObject* m = objectProperty(me, STR("CurrentCutsceneManager"))) s += ", watching " + plain(m->GetName());
         for (const auto* cls : {STR("Queen_BP_C"), STR("Sipeha_BP_C"), STR("Whaleking_Boss_BP_C")}) if (UObject* o = closest(cls, at, [](UObject*) { return true; })) {
             s += "; " + plain(o->GetClassPrivate()->GetName()) + (flag(o, STR("bDead")) ? " dead" : "") + (flag(o, STR("DoinAOrb")) ? " holds someone" : "") + (flag(o, STR("HornBroken")) ? " has no horn" : "") + (flag(o, STR("CurrentStaggerIsKnockdown")) ? " is brought down" : "");
-            if (const auto* v = o->GetValuePtrByPropertyNameInChain<int32>(STR("CurrentStateIndex"))) s += " stage " + std::to_string(*v);
+            if (const auto* v = valueOf<int32>(o, STR("CurrentStateIndex"))) s += " stage " + std::to_string(*v);
             { Call hp(o, STR("Enemy_GetHP")); if (hp.run()) s += " hp " + std::to_string(int(hp.get<float>(STR("HP")))); }
-            for (const auto* n : {STR("CurrentLegHealth"), STR("CurrentHornHealth")}) if (const auto* v = o->GetValuePtrByPropertyNameInChain<float>(n)) s += " " + plain(n) + " " + std::to_string(int(*v));
+            for (const auto* n : {STR("CurrentLegHealth"), STR("CurrentHornHealth")}) if (const auto* v = valueOf<float>(o, n)) s += " " + plain(n) + " " + std::to_string(int(*v));
         }
         return s;
     }
     if (what == "break") { // blows of 60 on the Whale King's legs or horn, as its own function for hits counts them
         UObject* o = closest(STR("Whaleking_Boss_BP_C"), at, [](UObject* x) { return !flag(x, STR("bDead")); });
-        auto* v = o ? o->GetValuePtrByPropertyNameInChain<float>(arg == "horn" ? STR("CurrentHornHealth") : STR("CurrentLegHealth")) : nullptr;
+        auto* v = o ? valueOf<float>(o, arg == "horn" ? STR("CurrentHornHealth") : STR("CurrentLegHealth")) : nullptr;
         if (!v) return "nothing to break";
         *v -= 60;
         return std::string(Call(o, STR("DamageHP")).set(STR("ReceivedHPDamage"), 5.f).run() ? "struck its " : "could not strike its ") + arg;
@@ -203,7 +203,7 @@ std::string tryOut(const std::string& all, AActor* me, Vec3 at) {
     }
     if (what == "weaken") return Call(me, STR("ApplyWeakenEffect")).run() ? "weakened" : "could not weaken";
     if (what == "parry") { // a shield held up for good, towards the nearest enemy
-        auto** held = me->GetValuePtrByPropertyNameInChain<UObject*>(STR("CurrentInHandWeapon"));
+        auto** held = valueOf<UObject*>(me, STR("CurrentInHandWeapon"));
         if (!held) return "nothing to hold";
         if (!*held || !has(*held, "ParryShield")) {
             UObject* cls = loadAsset(STR("/Game/Items/Weapons/ParryShield/ParryShield_WeaponScript.ParryShield_WeaponScript_C"));
@@ -234,7 +234,7 @@ std::string tryOut(const std::string& all, AActor* me, Vec3 at) {
         Call get(UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Game/Blueprints/ActiveSaveGetter.Default__ActiveSaveGetter_C")), STR("GetCurrentlyActiveSave"));
         get.set(STR("__WorldContext"), static_cast<UObject*>(me));
         UObject* save = get.run() ? get.get<UObject*>(STR("Save")) : nullptr;
-        const auto* map = save ? save->GetValuePtrByPropertyNameInChain<uint8_t>(STR("InventoryContents")) : nullptr;
+        const auto* map = save ? valueOf<uint8_t>(save, STR("InventoryContents")) : nullptr;
         if (!map) return "no inventory";
         struct Item { UObject* what; int32 count, pad, next, index; };
         const auto* items = *reinterpret_cast<Item* const*>(map); const int32 n = *reinterpret_cast<const int32*>(map + 8), room = *reinterpret_cast<const int32*>(map + 52);
