@@ -77,7 +77,7 @@ std::string newKey() {
 
 class QDParty final : public CppUserModBase {
     enum Command { None, Host, Join, Leave };
-    struct Teammate { qdp::Interpolator motion; qdp::TeammateBody body; uint32_t level = 0; float health = 0; double heard = -1e9; };
+    struct Teammate { qdp::RemoteClock clock{1.0 / 30}; qdp::Interpolator motion; qdp::TeammateBody body; uint32_t level = 0; float health = 0; double heard = -1e9; };
 
     std::atomic<int> command{None}; // keys arrive on UE4SS's thread, everything else runs on the game's
     qdp::UdpSocket socket;
@@ -90,6 +90,9 @@ class QDParty final : public CppUserModBase {
     double nextChoice = 0;
     double nextState = 0, nextReport = 0, nextEnemies = 0;
     float hurtSent = 0, hurtTaken = 0;
+    double spent = 0, longest = 0, longestFrame = 0, lastTick = 0, countedFrom = 0;
+    int frames = 0;
+    double nextRecord = 0;
     int testHits = 0;
     double nextTestHit = 0;
     int hostEnemies = 0, killsShown = 0;
@@ -103,7 +106,7 @@ class QDParty final : public CppUserModBase {
 public:
     QDParty() {
         ModName = STR("QDParty");
-        ModVersion = STR("0.4.0");
+        ModVersion = STR("0.5.0");
         ModDescription = STR("Co-op for Queen's Domain");
         const Input::Handler::ModifierKeyArray ctrl{Input::ModifierKey::CONTROL};
         register_keydown_event(Input::Key::F5, ctrl, [this] { command = Host; });
@@ -134,11 +137,13 @@ public:
     }
 
 private:
-    void forget(int p) { auto& t = team[static_cast<size_t>(p)]; t.body.remove(); t.motion.clear(); t.heard = -1e9; }
+    void forget(int p) { auto& t = team[static_cast<size_t>(p)]; t.body.remove(); t.motion.clear(); t.clock.reset(); t.heard = -1e9; }
 
     void tick() {
         if (broken) return;
-        try { step(seconds()); }
+        const double began = seconds();
+        struct Timed { QDParty& m; double t; ~Timed() { const double d = seconds() - t; m.spent += d; m.longest = std::max(m.longest, d); ++m.frames; if (m.lastTick > 0) m.longestFrame = std::max(m.longestFrame, t - m.lastTick); m.lastTick = t; } } timed{*this, began};
+        try { step(began); }
         catch (const std::exception& e) { broken = true; log(std::string("stopped after an error: ") + e.what()); }
     }
 
@@ -163,18 +168,23 @@ private:
         }
         if (shown != S::Hosting && shown != S::Joined) return;
         const auto me = game.localPlayer(now);
+        if (me) enemies.scan(me->level);
         if (me && now >= nextState) {
             nextState = now + 1.0 / 30;
-            qdp::PlayerState s; s.level = me->level; s.pos = me->pos; s.vel = me->vel; s.yaw = me->yaw; s.health = me->health;
+            qdp::PlayerState s; s.sent = now; s.level = me->level; s.pos = me->pos; s.vel = me->vel; s.yaw = me->yaw; s.health = me->health;
             session.send(s.encode(), false);
         }
         if (me && shown == S::Hosting && now >= nextEnemies) {
             nextEnemies = now + 1.0 / 15;
             std::vector<qdp::Vec3> players{me->pos};
-            for (auto& t : team) { qdp::Interpolator::Sample s; if (t.level == me->level && now - t.heard < 5 && t.motion.sample(now, s)) players.push_back(s.pos); }
+            for (auto& t : team) { qdp::Interpolator::Sample s; if (t.level == me->level && now - t.heard < 5 && t.motion.sample(t.clock.show(now), s)) players.push_back(s.pos); }
             if (const auto dead = enemies.deaths(me->level); !dead.enemies.empty()) session.send(dead.encode(), true);
             hostEnemies = 0;
             for (const auto& b : enemies.report(now, me->level, players)) { hostEnemies += int(b.enemies.size()); session.send(b.encode(), false); }
+        }
+        if (me && shown == S::Hosting) for (const auto& a : enemies.animations(now)) {
+            session.send(a.encode(), true);
+            if (Settings::testing()) { static std::ofstream anims(Settings::file().replace_extension(".anims.txt"), std::ios::trunc); anims << a.id << " " << a.position << " " << a.montage << "\n"; }
         }
         if (me && shown == S::Hosting) {
             std::array<qdp::Targeting::Player, qdp::kMaxPlayers> players;
@@ -182,11 +192,11 @@ private:
             for (size_t i = 1; i < players.size(); ++i) {
                 qdp::Interpolator::Sample s;
                 auto& t = team[i];
-                if (t.level == me->level && now - t.heard < 5 && t.motion.sample(now, s)) players[i] = {true, s.pos, s.yaw, t.health};
+                if (t.level == me->level && now - t.heard < 5 && t.motion.sample(t.clock.show(now), s)) players[i] = {true, s.pos, s.yaw, t.health};
             }
             const bool choose = now >= nextChoice;
             if (choose) nextChoice = now + 0.25;
-            if (!Settings::testing() || !Settings::load().testNoTargets) targeting.update(game, now, players, choose);
+            if (!Settings::testing() || !Settings::load().testNoTargets) targeting.update(game, now, players, choose ? &enemies : nullptr);
         }
         if (me && shown == S::Joined) {
             enemies.follow(now, me->level);
@@ -197,6 +207,12 @@ private:
             --testHits;
             enemies.hurtNearest(me->pos, 15);
         }
+        if (Settings::testing() && describeAt == 0 && testStepAt == -2 && now >= nextRecord) {
+            nextRecord = now + 1.0 / 30;
+            static std::ofstream csv(Settings::file().replace_extension(".csv"), std::ios::trunc);
+            if (me) csv << std::format("{:.4f},0,{:.1f},{:.1f},{:.1f}\n", shown == S::Hosting ? now : enemies.showing(), me->pos.x, me->pos.y, me->pos.z);
+            enemies.record(csv, shown == S::Hosting ? now : enemies.showing());
+        }
         if (now >= nextReport) {
             nextReport = now + (Settings::testing() ? 5 : 30);
             auto at = [](qdp::Vec3 v) { return std::to_string(int(v.x)) + " " + std::to_string(int(v.y)) + " " + std::to_string(int(v.z)); };
@@ -204,11 +220,13 @@ private:
             for (int i = 0; i < qdp::kMaxPlayers; ++i) {
                 qdp::Interpolator::Sample s;
                 auto& t = team[static_cast<size_t>(i)];
-                if (now - t.heard < 5 && t.motion.sample(now, s)) line += "; player " + std::to_string(i + 1) + " " + at(s.pos) + " level " + std::to_string(t.level) + (t.body.shown() ? " shown" : " not shown") + " ping " + std::to_string(int(session.ping(i) * 1000)) + " ms";
+                if (now - t.heard < 5 && t.motion.sample(t.clock.show(now), s)) line += "; player " + std::to_string(i + 1) + " " + at(s.pos) + " level " + std::to_string(t.level) + (t.body.shown() ? " shown" : " not shown") + " ping " + std::to_string(int(session.ping(i) * 1000)) + " ms";
             }
             const auto& e = enemies.stats;
-            if (shown == S::Hosting) line += "; enemies sent " + std::to_string(hostEnemies) + "; " + targeting.status() + ", damage passed on " + std::to_string(int(hurtSent));
-            else line += "; enemies from the host " + std::to_string(e.fromHost) + ", matched " + std::to_string(e.matched) + ", off by " + std::to_string(int(e.gap)) + " cm (when first matched " + std::to_string(int(e.firstGap)) + "), my health " + std::to_string(me ? int(me->health) : 0) + ", damage taken from the host " + std::to_string(int(hurtTaken));
+            if (shown == S::Hosting) line += "; enemies sent " + std::to_string(hostEnemies) + "; " + targeting.status() + ", animations sent " + std::to_string(enemies.animsSent) + ", damage passed on " + std::to_string(int(hurtSent));
+            else line += "; enemies from the host " + std::to_string(e.fromHost) + ", matched " + std::to_string(e.matched) + ", off by " + std::to_string(int(e.gap)) + " cm (when first matched " + std::to_string(int(e.firstGap)) + "), animations " + std::to_string(enemies.animsPlayed) + " played " + std::to_string(enemies.animsFailed) + " failed, my health " + std::to_string(me ? int(me->health) : 0) + ", damage taken from the host " + std::to_string(int(hurtTaken));
+            line += std::format("; mod {:.2f} ms a frame, longest {:.1f}; {:.0f} frames a second, longest frame {:.0f} ms", frames ? spent / frames * 1000 : 0, longest * 1000, frames / std::max(0.001, now - countedFrom), longestFrame * 1000);
+            spent = longest = longestFrame = 0; frames = 0; countedFrom = now;
             log(line);
             if (shown == S::Hosting && Settings::testing()) log("awake:" + targeting.awake());
         }
@@ -229,7 +247,7 @@ private:
         }
         for (auto& t : team) {
             qdp::Interpolator::Sample s;
-            if (me && t.level == me->level && now - t.heard < 5 && t.motion.sample(now, s)) t.body.show(game, now, s.pos, s.yaw);
+            if (me && t.level == me->level && now - t.heard < 5 && t.motion.sample(t.clock.show(now), s)) t.body.show(game, now, s.pos, s.yaw);
             else t.body.remove();
         }
     }
@@ -260,6 +278,10 @@ private:
             if (const auto b = qdp::EnemyBatch::decode(r)) enemies.receive(*b, seconds());
             return;
         }
+        if (type == qdp::Msg::EnemyAnim && from == 0 && shown == qdp::Session::State::Joined) {
+            if (const auto a = qdp::EnemyAnim::decode(r)) enemies.receive(*a);
+            return;
+        }
         if (type == qdp::Msg::Hurt && from == 0 && shown == qdp::Session::State::Joined) {
             if (const auto h = qdp::Hurt::decode(r)) { hurtTaken += h->amount; game.hurtLocalPlayer(seconds(), h->amount); }
             return;
@@ -269,7 +291,7 @@ private:
             qdp::Interpolator::Sample at;
             auto& t = team[static_cast<size_t>(from)];
             const auto h = qdp::EnemyHit::decode(r);
-            if (!h || !t.motion.sample(now, at)) return;
+            if (!h || !t.motion.sample(t.clock.show(now), at)) return;
             const auto [enemy, share] = enemies.takeHit(*h, at.pos);
             if (enemy) targeting.hit(enemy, from, share, now);
             if (Settings::testing()) log("test: player " + std::to_string(from + 1) + " hit for " + std::to_string(int(h->amount)) + (enemy ? ": " : ", refused: ") + enemies.describe(h->id));
@@ -282,7 +304,8 @@ private:
         if (t.level != s->level) { t.motion.clear(); t.level = s->level; }
         t.heard = seconds();
         t.health = s->health;
-        t.motion.push({t.heard, s->pos, s->vel, s->yaw});
+        t.clock.heard(s->sent, t.heard);
+        t.motion.push({s->sent, s->pos, s->vel, s->yaw});
     }
 };
 

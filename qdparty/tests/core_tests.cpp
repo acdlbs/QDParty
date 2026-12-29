@@ -97,11 +97,36 @@ int main() {
         for (float v : {12.5f, 0.f, -5.f, 1e9f, float(NAN), float(INFINITY)}) { auto d = Hurt{v}.encode(); Reader r(d); r.num<uint8_t>(); CHECK(Hurt::decode(r).has_value() == (v == 12.5f));
             auto e = EnemyHit{9, v}.encode(); Reader q(e); q.num<uint8_t>(); CHECK(EnemyHit::decode(q).has_value() == (v == 12.5f)); }
     }
+    { // animations
+        EnemyAnim a{1.5, 7, "/Game/Enemies/Mossy/Attack_Montage.Attack_Montage", 0.2f, 1.f}; auto d = a.encode(); Reader r(d); r.num<uint8_t>(); auto o = EnemyAnim::decode(r);
+        CHECK(o && o->montage == a.montage && o->sent == 1.5); CHECK(!EnemyAnim::allowed("/Game/UI/Menu.Menu")); CHECK(EnemyAnim::allowed(""));
+    }
     { // teammate movement
         Interpolator i; for (int k = 0; k <= 20; ++k) i.push({k * 0.05, {k * 10.f, 0, 0}, {200, 0, 0}, k % 2 ? -179.f : 179.f});
-        Interpolator::Sample o; CHECK(i.sample(0.625, o) && std::abs(o.pos.x - 105) < 0.5f && std::abs(o.yaw) > 178.9f);
-        CHECK(i.sample(9, o) && o.pos.x <= 241); // stops soon after the last state instead of flying on
+        Interpolator::Sample o; CHECK(i.sample(0.525, o) && std::abs(o.pos.x - 105) < 0.5f && std::abs(o.yaw) > 178.9f && std::abs(o.vel.x - 200) < 1);
+        CHECK(i.sample(9, o) && o.pos.x <= 241 && o.vel.x == 0); // stops soon after the last state instead of flying on
         i.push({10, {90000, 0, 0}, {}, 0}); CHECK(i.sample(10, o) && o.pos.x == 90000);
+    }
+    { // smoothness on a bad connection: 40 ms and up to 90 ms more, 5 % lost, the other clock 1000 s ahead
+        struct P { double due, sent; Vec3 pos; };
+        auto path = [](double t) { return Vec3{static_cast<float>(400 * t), static_cast<float>(150 * std::sin(t * 2)), 0}; };
+        std::mt19937 rng(5); std::uniform_real_distribution<> u(0, 1); std::vector<P> net;
+        for (int k = 0; k < 900; ++k) if (const double s = k / 15.; u(rng) > 0.05) net.push_back({s + 0.04 + u(rng) * 0.09, s + 1000, path(s)});
+        std::sort(net.begin(), net.end(), [](auto& x, auto& y) { return x.due < y.due; });
+        Interpolator byArrival, bySender; RemoteClock clock(1.0 / 15); size_t n = 0; Vec3 lastA, lastS; double offA = 0, offS = 0, worst = 0, back = 0, prev = 0; int frames = 0;
+        for (double now = 0; now < 58; now += 1 / 60.) {
+            for (; n < net.size() && net[n].due <= now; ++n) { byArrival.push({now, net[n].pos, {}, 0}); clock.heard(net[n].sent, now); bySender.push({net[n].sent, net[n].pos, {}, 0}); }
+            Interpolator::Sample a, s; const double t = clock.show(now);
+            if (!byArrival.sample(now - 0.1, a) || !bySender.sample(t, s)) continue;
+            if (now > 5) { // how unlike an even pace each frame's step is, and how far from the true path at the moment shown
+                auto uneven = [](Vec3 now_, Vec3 before) { return std::abs((now_ - before).x - 400 / 60.f); };
+                offA += uneven(a.pos, lastA); offS += uneven(s.pos, lastS); ++frames;
+                worst = std::max<double>(worst, (s.pos - path(t - 1000)).length()); back = std::max(back, prev - t);
+            }
+            lastA = a.pos; lastS = s.pos; prev = t;
+        }
+        std::printf("bad connection, unevenness per frame: by arrival %.2f cm, by sender's clock %.2f cm; furthest from the true path %.1f cm; shown %.0f ms late\n", offA / frames, offS / frames, worst, (58 + 1000 - prev) * 1000);
+        CHECK(offS < offA / 3); CHECK(worst < 25); CHECK(back <= 0);
     }
     { // a homing shot: corrected 10 times a second it stays close; uncorrected (what QDCoop does) it does not
         Vec3 pos{0, 0, 0}, vel{800, 0, 0}, target{3000, 2500, 0}; const float dt = 1 / 60.f; const double oneWay = 0.06;

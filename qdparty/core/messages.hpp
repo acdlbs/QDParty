@@ -8,18 +8,19 @@ namespace qdp {
 constexpr float kWorldLimit = 4'000'000.f; // 40 km: anything further is a bad packet
 inline bool sane(Vec3 v) { return std::abs(v.x) < kWorldLimit && std::abs(v.y) < kWorldLimit && std::abs(v.z) < kWorldLimit; }
 
-enum class Msg : uint8_t { PlayerState = 1, ProjectileSpawn, ProjectileState, ProjectileEnd, Enemies, Hurt, EnemyHit };
+enum class Msg : uint8_t { PlayerState = 1, ProjectileSpawn, ProjectileState, ProjectileEnd, Enemies, Hurt, EnemyHit, EnemyAnim };
 
 struct PlayerState {
+    double sent = 0;    // the sender's clock
     uint32_t level = 0; // hash of the level's name: players in different levels do not see each other
     Vec3 pos, vel;
     float yaw = 0, pitch = 0, health = 0, maxHealth = 0;
     Bytes encode() const {
-        Writer w; w.num(static_cast<uint8_t>(Msg::PlayerState)); w.num(level); w.vec(pos); w.vec(vel);
+        Writer w; w.num(static_cast<uint8_t>(Msg::PlayerState)); w.num(sent); w.num(level); w.vec(pos); w.vec(vel);
         w.num(yaw); w.num(pitch); w.num(health); w.num(maxHealth); return w.out;
     }
     static std::optional<PlayerState> decode(Reader& r) {
-        PlayerState s; s.level = r.num<uint32_t>(); s.pos = r.vec(); s.vel = r.vec();
+        PlayerState s; s.sent = r.num<double>(); s.level = r.num<uint32_t>(); s.pos = r.vec(); s.vel = r.vec();
         s.yaw = r.num<float>(); s.pitch = r.num<float>(); s.health = r.num<float>(); s.maxHealth = r.num<float>();
         if (!r.done() || !sane(s.pos) || !sane(s.vel)) return std::nullopt;
         return s;
@@ -67,10 +68,11 @@ struct ProjectileEnd {
 struct EnemyBatch {
     struct Enemy { uint32_t id = 0; Vec3 pos; float yaw = 0; bool dead = false; float hp = 0; };
     static constexpr size_t kMax = 45; // fits one packet
+    double sent = 0;
     uint32_t level = 0;
     std::vector<Enemy> enemies;
     Bytes encode() const {
-        Writer w; w.num(static_cast<uint8_t>(Msg::Enemies)); w.num(level);
+        Writer w; w.num(static_cast<uint8_t>(Msg::Enemies)); w.num(sent); w.num(level);
         const size_t n = std::min(enemies.size(), kMax); w.num(static_cast<uint8_t>(n));
         for (size_t i = 0; i < n; ++i) {
             const auto& e = enemies[i];
@@ -79,7 +81,7 @@ struct EnemyBatch {
         return w.out;
     }
     static std::optional<EnemyBatch> decode(Reader& r) {
-        EnemyBatch b; b.level = r.num<uint32_t>(); const size_t n = r.num<uint8_t>();
+        EnemyBatch b; b.sent = r.num<double>(); b.level = r.num<uint32_t>(); const size_t n = r.num<uint8_t>();
         if (!r.ok || n > kMax) return std::nullopt;
         for (size_t i = 0; i < n; ++i) {
             Enemy e; e.id = r.num<uint32_t>(); e.pos = r.vec(); e.yaw = r.num<int16_t>() / 180.f; e.dead = r.num<uint8_t>() != 0; e.hp = r.num<float>();
@@ -103,5 +105,24 @@ struct EnemyHit {
     float amount = 0;
     Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::EnemyHit)); w.num(id); w.num(amount); return w.out; }
     static std::optional<EnemyHit> decode(Reader& r) { EnemyHit h; h.id = r.num<uint32_t>(); h.amount = r.num<float>(); if (!r.done() || !(h.amount > 0) || h.amount > 100'000) return std::nullopt; return h; }
+};
+
+// Host to everyone: an enemy began an animation (an attack, a stagger), or stopped one (empty name).
+struct EnemyAnim {
+    double sent = 0;
+    uint32_t id = 0;
+    std::string montage;
+    float position = 0, rate = 1;
+    bool hold = false; // keep repeating it until told otherwise
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::EnemyAnim)); w.num(sent); w.num(id); w.str(montage, 250); w.num(position); w.num(rate); w.num(static_cast<uint8_t>(hold)); return w.out; }
+    static bool allowed(const std::string& c) { // only the game's enemy assets may be loaded on another PC's word
+        return c.empty() || (c.starts_with("/Game/Enemies/") && c.find("..") == std::string::npos &&
+               std::all_of(c.begin(), c.end(), [](unsigned char ch) { return std::isalnum(ch) || ch == '/' || ch == '_' || ch == '.' || ch == '-'; }));
+    }
+    static std::optional<EnemyAnim> decode(Reader& r) {
+        EnemyAnim a; a.sent = r.num<double>(); a.id = r.num<uint32_t>(); a.montage = r.str(250); a.position = r.num<float>(); a.rate = r.num<float>(); a.hold = r.num<uint8_t>() != 0;
+        if (!r.done() || !allowed(a.montage) || a.position < 0 || a.position > 600 || a.rate < 0.05f || a.rate > 10) return std::nullopt;
+        return a;
+    }
 };
 } // namespace qdp

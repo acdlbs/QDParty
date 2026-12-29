@@ -221,38 +221,76 @@ constexpr float kEnemyRange = 10'000.f; // 100 m around any player
 bool flag(UObject* o, const TCHAR* name) { const auto* b = o->GetValuePtrByPropertyNameInChain<bool>(name); return b && *b; }
 void setAIDisabled(UObject* enemy, bool disabled) { if (auto* b = enemy->GetValuePtrByPropertyNameInChain<bool>(STR("bIsAIDisabled"))) *b = disabled; }
 float* hpOf(UObject* enemy) { return enemy->GetValuePtrByPropertyNameInChain<float>(STR("HP")); }
-AActor* managedEnemy(const FWeakObjectPtr& spawner) { return static_cast<AActor*>(objectProperty(spawner.Get(), STR("CurrentManagedEnemy"))); }
+UObject* animInstance(UObject* enemy) {
+    Call get(objectProperty(enemy, STR("Mesh")), STR("GetAnimInstance"));
+    return get.run() ? get.get<UObject*>(STR("ReturnValue")) : nullptr;
+}
+std::string pathOf(UObject* o) { // "/Game/.../Name.Name"
+    const auto full = o->GetFullName();
+    const auto space = full.find(STR(' '));
+    const auto path = space == StringType::npos ? full : full.substr(space + 1);
+    return std::string(path.begin(), path.end());
+}
+UClass* enemyClass() { static UClass* c = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/QueensDomain.FS_EnemyCharacterBase")); return c; }
+AActor* managedEnemy(const FWeakObjectPtr& spawner) { // or the enemy itself, if it was placed without a spawner
+    UObject* s = spawner.Get();
+    if (s && enemyClass() && s->GetClassPrivate()->IsChildOf(enemyClass())) return static_cast<AActor*>(s);
+    return static_cast<AActor*>(objectProperty(s, STR("CurrentManagedEnemy")));
+}
 } // namespace
 
-void Enemies::index(double now, uint32_t level, bool missing) {
-    if (level == indexedLevel && (!missing || now < nextIndex)) return;
-    if (now < nextIndex && level == indexedLevel) return;
-    if (level != indexedLevel) { release(); indexedLevel = level; }
-    nextIndex = now + 10; // looking through every object takes a moment: not often
-    spawners.clear();
-    std::vector<UObject*> all;
-    UObjectGlobals::FindAllOf(STR("EnemySpawner_C"), all);
-    int doubled = 0;
-    for (auto* o : all) {
-        uint32_t h = 2166136261u;
-        for (auto c : o->GetFullName()) h = (h ^ static_cast<uint32_t>(c)) * 16777619u;
-        if (!spawners.emplace(h, FWeakObjectPtr(o)).second) ++doubled;
+// Looking through every object at once takes long enough to be felt, so each frame looks at a few thousand.
+void Enemies::scan(uint32_t level) {
+    if (level != indexedLevel) { release(); spawners.clear(); summoned.clear(); indexedLevel = level; cursor = 0; }
+    const int32_t count = FUObjectArray::GetNumElements();
+    if (cursor >= count) cursor = 0;
+    if (cursor == 0) {
+        spawnerClass = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Game/Enemies/EnemySpawner.EnemySpawner_C"));
+        std::erase_if(spawners, [](auto& s) { return !s.second.Get(); });
+        std::erase_if(summoned, [](auto& s) { return !s.second.Get(); });
     }
-    log(std::format(STR("{} enemy spawners known{}"), spawners.size(), doubled ? STR(" (some share an id)") : STR("")));
+    for (const int32_t end = std::min(count, cursor + 4000); cursor < end; ++cursor) {
+        auto* item = FUObjectArray::IndexToObject(cursor);
+        if (!item || item->IsUnreachable() || item->IsPendingKill()) continue;
+        auto* o = static_cast<UObject*>(item->GetUObject());
+        if (!o || !o->GetClassPrivate()) continue;
+        const bool spawner = spawnerClass && o->GetClassPrivate()->IsChildOf(spawnerClass);
+        if (!spawner && !(enemyClass() && o->GetClassPrivate()->IsChildOf(enemyClass()))) continue;
+        if (o->HasAnyFlags(static_cast<EObjectFlags>(RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
+        const auto name = o->GetFullName();
+        uint32_t h = 2166136261u;
+        for (auto c : name) h = (h ^ static_cast<uint32_t>(c)) * 16777619u;
+        if (!spawner) {
+            if (objectProperty(o, STR("OwningSpawner"))) continue;
+            // Names given while playing end in a number counting down from 2^31, and differ between the games.
+            const auto tail = name.rfind(STR('_'));
+            if (tail != StringType::npos && name.size() - tail == 11 && name.compare(tail + 1, 3, STR("214")) == 0) { summoned[h] = FWeakObjectPtr(o); continue; }
+        }
+        spawners[h] = FWeakObjectPtr(o);
+    }
+}
+
+std::vector<UObject*> Enemies::all() {
+    std::vector<UObject*> out;
+    for (auto& [id, s] : spawners) if (UObject* e = managedEnemy(s)) out.push_back(e);
+    for (auto& [id, s] : summoned) if (UObject* e = s.Get()) out.push_back(e);
+    return out;
 }
 
 std::vector<EnemyBatch> Enemies::report(double now, uint32_t level, const std::vector<Vec3>& players) {
-    index(now, level, spawners.empty());
     std::vector<std::pair<float, EnemyBatch::Enemy>> found;
     for (auto& [id, spawner] : spawners) {
         AActor* e = managedEnemy(spawner);
         if (!e) continue;
         const Vec3 at = toVec(e->K2_GetActorLocation());
         if (at.length() < 1) continue; // made, but not placed in the level yet
-        float d = kEnemyRange;
+        float d = 1e9f;
         for (const auto& p : players) d = std::min(d, (p - at).length());
-        if (d >= kEnemyRange) continue;
-        seen[id] = {FWeakObjectPtr(e), at};
+        // One already being sent is kept a little longer, so that it does not come and go at the edge.
+        if (d >= (seen.count(id) ? kEnemyRange * 1.25f : kEnemyRange)) { seen.erase(id); continue; }
+        auto& was = seen[id];
+        if (was.enemy.Get() != e) was = {FWeakObjectPtr(e), at, {}, 0};
+        was.pos = at;
         found.push_back({d, {id, at, wrapDegrees(static_cast<float>(e->K2_GetActorRotation().GetYaw())), flag(e, STR("bDead")), hpOf(e) ? *hpOf(e) : 0}});
     }
     // The nearest first: when there are too many for a few packets, the far ones are left out.
@@ -260,11 +298,44 @@ std::vector<EnemyBatch> Enemies::report(double now, uint32_t level, const std::v
     if (found.size() > 4 * EnemyBatch::kMax) found.resize(4 * EnemyBatch::kMax);
     std::vector<EnemyBatch> out;
     for (auto& [d, e] : found) {
-        if (out.empty() || out.back().enemies.size() == EnemyBatch::kMax) { out.emplace_back(); out.back().level = level; }
+        if (out.empty() || out.back().enemies.size() == EnemyBatch::kMax) { out.emplace_back(); out.back().level = level; out.back().sent = now; }
         out.back().enemies.push_back(e);
     }
     return out;
 }
+
+std::vector<EnemyAnim> Enemies::animations(double now) {
+    std::vector<EnemyAnim> out;
+    for (auto& [id, s] : seen) {
+        UObject* e = s.enemy.Get();
+        UObject* anim = e ? animInstance(e) : nullptr;
+        if (!anim) continue;
+        Call current(anim, STR("GetCurrentActiveMontage"));
+        UObject* montage = current.run() ? current.get<UObject*>(STR("ReturnValue")) : nullptr;
+        float position = 0;
+        if (montage) { Call where(anim, STR("Montage_GetPosition")); where.set(STR("Montage"), montage); if (where.run()) position = where.get<float>(STR("ReturnValue")); }
+        const std::string name = montage ? pathOf(montage) : std::string{};
+        const bool again = name == s.montage && position + 0.05f < s.position; // the same one, from the start
+        s.position = position;
+        // A short animation played over and over is a pose being held. Say so once, and again now and then for
+        // players who came later, rather than at every turn of it.
+        if (again) { s.repeats = now - s.began < 2 ? s.repeats + 1 : 0; s.began = now; }
+        const bool hold = s.repeats >= 3 && name == s.montage && !name.empty();
+        if (name != s.montage) { s.repeats = 0; s.began = now; }
+        if (hold ? s.holding && now - s.told < 4 : name == s.montage && !again) continue;
+        s.holding = hold;
+        s.told = now;
+        s.montage = name;
+        float rate = 1;
+        if (montage) { Call pace(anim, STR("Montage_GetPlayRate")); pace.set(STR("Montage"), montage); if (pace.run()) rate = pace.get<float>(STR("ReturnValue")); }
+        if (!EnemyAnim::allowed(name)) continue;
+        out.push_back({now, id, name, std::max(position, 0.f), std::clamp(rate, 0.05f, 10.f), hold});
+        ++animsSent;
+    }
+    return out;
+}
+
+void Enemies::receive(const EnemyAnim& anim) { if (waiting.size() < 500) waiting.push_back(anim); }
 
 EnemyBatch Enemies::deaths(uint32_t level) {
     // The game parts a dead enemy from its spawner at once, so look at the enemy itself. One that only went
@@ -281,12 +352,13 @@ EnemyBatch Enemies::deaths(uint32_t level) {
 }
 
 void Enemies::receive(const EnemyBatch& batch, double now) {
+    if (batch.sent > 0) clock.heard(batch.sent, now);
     if (batch.level != indexedLevel) return;
     for (const auto& e : batch.enemies) {
         auto& t = tracks[e.id];
         if (!e.dead && now - t.diedAt < 2) continue; // sent before it died, arrived after
         if (e.dead) t.diedAt = now;
-        t.motion.push({now, e.pos, {}, e.yaw});
+        if (!e.dead) t.motion.push({batch.sent, e.pos, {}, e.yaw});
         t.heard = now;
         t.dead = e.dead;
         t.hostHp = e.hp;
@@ -294,16 +366,14 @@ void Enemies::receive(const EnemyBatch& batch, double now) {
 }
 
 void Enemies::follow(double now, uint32_t level) {
-    bool missing = spawners.empty();
-    for (auto& [id, t] : tracks) missing |= !spawners.count(id);
-    index(now, level, missing);
     stats = {};
+    const double show = shownNow = clock.show(now);
     float first = 0, gap = 0;
     for (auto it = tracks.begin(); it != tracks.end();) {
         auto& t = it->second;
         const auto s = spawners.find(it->first);
         AActor* e = s == spawners.end() ? nullptr : managedEnemy(s->second);
-        if (now - t.heard > 3) { // out of the host's range: this game runs it again
+        if (now - t.heard > 1) { // out of the host's range: this game runs it again
             if (e && t.driven) setAIDisabled(e, false);
             it = tracks.erase(it);
             continue;
@@ -315,7 +385,7 @@ void Enemies::follow(double now, uint32_t level) {
             t.hp = 0;
         }
         Interpolator::Sample want;
-        if (e && t.motion.sample(now, want)) {
+        if (e && t.motion.sample(show, want)) {
             if (t.enemy.Get() != e) { t.enemy = e; t.killed = false; t.firstGap = -1; t.hp = -1; }
             ++stats.matched;
             const float off = (toVec(e->K2_GetActorLocation()) - want.pos).length();
@@ -338,11 +408,50 @@ void Enemies::follow(double now, uint32_t level) {
                 }
                 FHitResult hit{};
                 e->K2_SetActorLocationAndRotation(toUnreal(want.pos), facing(want.yaw), false, hit, true);
+                if (!t.hold.empty()) {
+                    UObject* anim = animInstance(e);
+                    Call current(anim, STR("GetCurrentActiveMontage"));
+                    if (anim && current.run() && !current.get<UObject*>(STR("ReturnValue")))
+                        if (UObject* pose = loadAsset(StringType(t.hold.begin(), t.hold.end()).c_str())) Call(anim, STR("Montage_Play")).set(STR("MontageToPlay"), pose).set(STR("InPlayRate"), t.holdRate).set(STR("bStopAllMontages"), true).run();
+                }
+                // Its legs move by its own speed, which nothing else sets while its AI rests.
+                if (UObject* legs = objectProperty(e, STR("CharacterMovement"))) {
+                    struct F3 { float x, y, z; };
+                    if (auto* v = legs->GetValuePtrByPropertyNameInChain<F3>(STR("Velocity"))) *v = {want.vel.x, want.vel.y, want.vel.z};
+                }
             }
         }
         ++it;
     }
+    // Animations start at their own moment of the host's time, together with the movement shown.
+    std::erase_if(waiting, [&](const EnemyAnim& a) {
+        if (a.sent > show) return false;
+        const auto t = tracks.find(a.id);
+        UObject* e = t == tracks.end() ? nullptr : t->second.enemy.Get();
+        if (!e || !t->second.driven || show - a.sent > 3) return true;
+        UObject* anim = animInstance(e);
+        t->second.hold = a.hold ? a.montage : std::string{};
+        t->second.holdRate = a.rate;
+        if (a.hold) return true;
+        if (a.montage.empty()) { Call(anim, STR("Montage_Stop")).set(STR("InBlendOutTime"), 0.2f).run(); return true; }
+        UObject* montage = loadAsset(StringType(a.montage.begin(), a.montage.end()).c_str());
+        if (!montage || montage->GetClassPrivate()->GetName() != STR("AnimMontage")) { ++animsFailed; return true; }
+        Call play(anim, STR("Montage_Play"));
+        play.set(STR("MontageToPlay"), montage).set(STR("InPlayRate"), a.rate).set(STR("InTimeToStartMontageAt"), a.position + static_cast<float>(show - a.sent) * a.rate).set(STR("bStopAllMontages"), true);
+        play.run() && play.get<float>(STR("ReturnValue")) > 0 ? ++animsPlayed : ++animsFailed;
+        return true;
+    });
     if (stats.matched) { stats.firstGap = first / stats.matched; stats.gap = gap / stats.matched; }
+}
+
+void Enemies::record(std::ostream& out, double at) {
+    auto line = [&](uint32_t id, UObject* e) {
+        if (!e || flag(e, STR("bDead"))) return;
+        const Vec3 v = toVec(static_cast<AActor*>(e)->K2_GetActorLocation());
+        out << std::format("{:.4f},{},{:.1f},{:.1f},{:.1f}\n", at, id, v.x, v.y, v.z);
+    };
+    for (auto& [id, s] : seen) line(id, s.enemy.Get());
+    for (auto& [id, t] : tracks) if (t.driven) line(id, t.enemy.Get());
 }
 
 std::string Enemies::describe(uint32_t id) {
@@ -399,11 +508,12 @@ void Enemies::release() {
     for (auto& [id, t] : tracks) if (auto* e = t.enemy.Get(); e && t.driven) setAIDisabled(e, false);
     tracks.clear();
     seen.clear();
+    waiting.clear();
+    clock.reset();
 }
 
 namespace {
 constexpr float kBodyHealth = 10'000.f;
-UClass* enemyClass() { static UClass* c = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/QueensDomain.FS_EnemyCharacterBase")); return c; }
 UClass* actorClass() { static UClass* c = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/Engine.Actor")); return c; }
 UClass* controllerClass() { static UClass* c = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/Engine.Controller")); return c; }
 
@@ -493,7 +603,7 @@ void Targeting::hook() {
     }, o);
 }
 
-void Targeting::update(Game& game, double now, const std::array<Player, kMaxPlayers>& players, bool choose) {
+void Targeting::update(Game& game, double now, const std::array<Player, kMaxPlayers>& players, Enemies* choose) {
     AActor* host = game.pawn(now);
     if (!host) return;
     hostPawn = host;
@@ -531,9 +641,7 @@ void Targeting::update(Game& game, double now, const std::array<Player, kMaxPlay
     }
     if (!anyone) { if (!choices.empty()) stop(); return; }
     if (!choose) return;
-    std::vector<UObject*> all;
-    UObjectGlobals::FindAllOf(STR("FS_EnemyCharacterBase"), all);
-    for (UObject* e : all) {
+    for (UObject* e : choose->all()) {
         const Vec3 at = toVec(static_cast<AActor*>(e)->K2_GetActorLocation());
         if (at.length() < 1 || flag(e, STR("bDead"))) continue;
         std::array<Candidate, 4> who;

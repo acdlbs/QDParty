@@ -53,27 +53,38 @@ public:
     std::vector<EnemyBatch> report(double now, uint32_t level, const std::vector<Vec3>& players); // host
     // Host: enemies that died since the last call. Send these reliably; report() no longer lists them.
     EnemyBatch deaths(uint32_t level);
+    std::vector<EnemyAnim> animations(double now);  // host: what began or stopped since the last call
+    void receive(const EnemyAnim& anim);            // joined
     void receive(const EnemyBatch& batch, double now);                                            // joined
     void follow(double now, uint32_t level);                                                      // joined, every frame
     std::function<void(uint32_t id, float amount)> onHit; // joined: this player hurt an enemy
     // Host: applies a joined player's hit. Returns the enemy and the share of its health, or null if refused.
     std::pair<RC::Unreal::UObject*, float> takeHit(const EnemyHit& hit, Vec3 player);
+    void scan(uint32_t level);                      // every frame: looks through a few of the game's objects
+    std::vector<RC::Unreal::UObject*> all();        // every enemy known
     void release();                                                                               // gives the enemies back to this game's AI
     std::string describe(uint32_t id);  // for tests
+    void record(std::ostream& out, double at);  // for tests: where every synced enemy really is
     std::optional<Vec3> nearest(Vec3 to); // for tests
     uint32_t hurtNearest(Vec3 to, float amount); // for tests
     uint32_t killNearest(Vec3 to);      // for tests
     int kills = 0; uint32_t lastKill = 0; // enemies that died here because they died in the host's game
+    int animsSent = 0, animsPlayed = 0, animsFailed = 0;
+    double showing() const { return shownNow; } // joined: the moment of the host's game now shown
     struct Stats { int fromHost = 0, matched = 0; float firstGap = 0, gap = 0; } stats;           // gaps in cm, averages
 private:
-    struct Track { Interpolator motion; double heard = 0; double diedAt = -1e9; bool dead = false, killed = false, driven = false; float firstGap = -1, hostHp = 0, hp = -1; double hitAt = -1e9; RC::Unreal::FWeakObjectPtr enemy; };
-    std::map<uint32_t, RC::Unreal::FWeakObjectPtr> spawners;
+    struct Track { Interpolator motion; double heard = 0; double diedAt = -1e9; bool dead = false, killed = false, driven = false; float firstGap = -1, hostHp = 0, hp = -1; double hitAt = -1e9; std::string hold; float holdRate = 1; RC::Unreal::FWeakObjectPtr enemy; };
+    std::map<uint32_t, RC::Unreal::FWeakObjectPtr> spawners; // and enemies placed in the level without one
     std::map<uint32_t, Track> tracks;
-    struct Seen { RC::Unreal::FWeakObjectPtr enemy; Vec3 pos; };
+    struct Seen { RC::Unreal::FWeakObjectPtr enemy; Vec3 pos; std::string montage; float position = 0; bool holding = false; int repeats = 0; double began = 0, told = 0; };
+    RemoteClock clock{1.0 / 15};
+    std::vector<EnemyAnim> waiting; // joined: animations whose moment has not come yet
     std::map<uint32_t, Seen> seen; // host: the enemies reported last
     uint32_t indexedLevel = 0;
-    double nextIndex = 0;
-    void index(double now, uint32_t level, bool missing);
+    double shownNow = 0;
+    int32_t cursor = 0;
+    RC::Unreal::UClass* spawnerClass = nullptr;
+    std::map<uint32_t, RC::Unreal::FWeakObjectPtr> summoned; // made while playing without a spawner: only for choosing targets
 };
 
 // Host only: makes enemies fight every player. Each teammate gets an unseen player body for enemies to aim at,
@@ -83,7 +94,7 @@ public:
     ~Targeting() { active = nullptr; }
     struct Player { bool present = false; Vec3 pos; float yaw = 0, health = 0; };
     std::function<void(int player, float amount)> onHurt; // an enemy hurt a teammate's body
-    void update(Game& game, double now, const std::array<Player, kMaxPlayers>& players, bool choose); // [0] is the host
+    void update(Game& game, double now, const std::array<Player, kMaxPlayers>& players, Enemies* choose); // [0] is the host
     void hit(RC::Unreal::UObject* enemy, int player, float share, double now);
     void stop();
     std::string status() const; // for the log
