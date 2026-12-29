@@ -172,11 +172,20 @@ std::string tryOut(const std::string& all, AActor* me, Vec3 at) {
         *uses = true; setObject(o, STR("RequiredKey"), key);
         return "locked " + plain(o->GetName()) + " for " + plain(key->GetName());
     }
+    if (what == "sword") { // the Queen hurt enough by the one weapon that leads on to Sipeha
+        UObject* o = closest(STR("Queen_BP_C"), at, [](UObject*) { return true; });
+        auto* v = o ? o->GetValuePtrByPropertyNameInChain<float>(STR("SpecialSwordTriggerHP")) : nullptr;
+        if (v) *v = -1;
+        return v ? "the sword has done its part" : "no Queen";
+    }
     if (what == "state") { // of this player and the nearest Queen or Whale King
         const auto* h = me->GetValuePtrByPropertyNameInChain<float>(STR("Health"));
         std::string s = "state: health " + std::to_string(int(h ? *h : -1)) + (flag(me, STR("Grabbed")) ? ", grabbed" : "") + (flag(me, STR("KnockedDown")) ? ", on the ground" : "") + " at " + where(at);
-        for (const auto* cls : {STR("Queen_BP_C"), STR("Whaleking_Boss_BP_C")}) if (UObject* o = closest(cls, at, [](UObject*) { return true; })) {
-            s += "; " + plain(o->GetClassPrivate()->GetName()) + (flag(o, STR("DoinAOrb")) ? " holds someone" : "") + (flag(o, STR("HornBroken")) ? " has no horn" : "") + (flag(o, STR("CurrentStaggerIsKnockdown")) ? " is brought down" : "");
+        if (UObject* m = objectProperty(me, STR("CurrentCutsceneManager"))) s += ", watching " + plain(m->GetName());
+        for (const auto* cls : {STR("Queen_BP_C"), STR("Sipeha_BP_C"), STR("Whaleking_Boss_BP_C")}) if (UObject* o = closest(cls, at, [](UObject*) { return true; })) {
+            s += "; " + plain(o->GetClassPrivate()->GetName()) + (flag(o, STR("bDead")) ? " dead" : "") + (flag(o, STR("DoinAOrb")) ? " holds someone" : "") + (flag(o, STR("HornBroken")) ? " has no horn" : "") + (flag(o, STR("CurrentStaggerIsKnockdown")) ? " is brought down" : "");
+            if (const auto* v = o->GetValuePtrByPropertyNameInChain<int32>(STR("CurrentStateIndex"))) s += " stage " + std::to_string(*v);
+            { Call hp(o, STR("Enemy_GetHP")); if (hp.run()) s += " hp " + std::to_string(int(hp.get<float>(STR("HP")))); }
             for (const auto* n : {STR("CurrentLegHealth"), STR("CurrentHornHealth")}) if (const auto* v = o->GetValuePtrByPropertyNameInChain<float>(n)) s += " " + plain(n) + " " + std::to_string(int(*v));
         }
         return s;
