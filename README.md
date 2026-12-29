@@ -1,6 +1,6 @@
 # QDParty
 
-Co-op for Queen's Domain, for up to four players. Our own mod, written from scratch: it **needs no other co-op mod**.
+Co-op for Queen's Domain, for up to four players. Our own mod, written from scratch.
 The download also holds [UE4SS 4.0.0](https://github.com/UE4SS-RE/RE-UE4SS/releases/tag/v4.0.0) (MIT License), the loader
 that lets the game run mods, so there is nothing else to install.
 
