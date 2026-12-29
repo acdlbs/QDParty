@@ -614,7 +614,14 @@ bool Enemies::wake(const Wake& w, AActor* me) {
     }
     case Wake::Bridge: return Call(o, kBridge).set(STR("OtherActor"), static_cast<UObject*>(me)).run();
     case Wake::Book:
-        Call(objectProperty(o, STR("InteractBox")), STR("SetCollisionEnabled")).set(STR("NewType"), uint8_t{0}).run(); // read already
+        // What reading it does before that: the book is put away, the arena wakes and its door shuts.
+        for (const auto* box : {STR("InteractBox"), STR("EaterLoc"), STR("BookBlockerBox")}) Call(objectProperty(o, box), STR("SetCollisionEnabled")).set(STR("NewType"), uint8_t{0}).run();
+        if (auto* p = o->GetPropertyByNameInChain(STR("BossFightActivatables")); p && p->GetClass().GetName() == STR("ArrayProperty") && p->GetSize() == 16) {
+            struct List { UObject** data; int32 num, max; };
+            const auto list = *p->ContainerPtrToValuePtr<List>(o);
+            for (int32 i = 0; list.data && i < std::min(list.num, 100); ++i) if (list.data[i]) Call(list.data[i], STR("Activate")).set(STR("ActorThatTriggered"), o).run();
+        }
+        if (me && (toVec(static_cast<AActor*>(o)->K2_GetActorLocation()) - toVec(me->K2_GetActorLocation())).length() < 3000) Call(objectProperty(o, STR("Door")), STR("EnableDoor")).run(); // never shut someone out
         return Call(o, STR("CustomEvent_0")).run();
     case Wake::Shield: { UObject* e = managedEnemy(s->second); return e && Call(e, STR("SpecialShieldBreak")).run(); }
     }
@@ -1275,6 +1282,24 @@ void World::receive(const WorldChange& c) {
     waiting.push_back(c);
 }
 
+// The key went into the chest in the other player's game. It is of no more use in this one either.
+static void spend(UObject* chest, UObject* key) {
+    if (!key) return;
+    Call get(UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Game/Blueprints/ActiveSaveGetter.Default__ActiveSaveGetter_C")), STR("GetCurrentlyActiveSave"));
+    get.set(STR("__WorldContext"), chest);
+    UObject* save = get.run() ? get.get<UObject*>(STR("Save")) : nullptr;
+    FProperty* p = save ? save->GetPropertyByNameInChain(STR("InventoryContents")) : nullptr;
+    if (!p || p->GetSize() != 80) return;
+    struct Item { UObject* what; int32 count, pad, next, index; };
+    struct List { Item* data; int32 num, max; };
+    const auto& items = *p->ContainerPtrToValuePtr<List>(save);
+    for (int32 i = 0; items.data && i < std::min(items.num, 5000); ++i) if (items.data[i].what == key && items.data[i].count > 0 && items.data[i].count < 1'000'000) {
+        items.data[i].count = 0;
+        Call(save, STR("FullyRefreshInventoryTagCount")).run();
+        return;
+    }
+}
+
 void World::apply(uint32_t level) {
     if (waiting.empty()) return;
     std::erase_if(waiting, [&](const WorldChange& c) {
@@ -1291,7 +1316,7 @@ void World::apply(uint32_t level) {
             if (!had.run()) { ++unread; return true; }
             if (had.get<bool>(STR("ValueAsBool")) || (kind == Kind::Item && flag(o, STR("Acquired")))) { ++owned; return true; } // this player has it
             applying = true;
-            if (kind == Kind::Chest) Call(o, STR("Open")).run();
+            if (kind == Kind::Chest) { if (flag(o, STR("ConsumeKey"))) spend(o, objectProperty(o, STR("RequiredKey"))); Call(o, STR("Open")).run(); }
             else {
                 Call(o, STR("Save Data Index to World Save")).set(STR("Index"), int32{0}).set(STR("Data"), c.value).run();
                 Call(o, STR("SetState")).set(STR("AlreadyAcquired"), true).run();

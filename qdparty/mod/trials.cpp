@@ -148,6 +148,30 @@ std::string tryOut(const std::string& all, AActor* me, Vec3 at) {
         if (auto* v = o ? o->GetValuePtrByPropertyNameInChain<int32>(STR("SelectedAttackConfig")) : nullptr) *v = n;
         return (o && Call(o, STR("AttemptAttack")).set(STR("AutoChosenAttack"), n).run() ? "attacks:" : "could not attack:") + tail;
     }
+    if (what == "book") { // the Necronomicon's arena
+        UObject* o = closest(STR("Necronomicon_Boss_Spawner_C"), at, [](UObject*) { return true; });
+        if (!o) return "no book";
+        std::string s = "book:";
+        for (const auto* n : {STR("InteractBox"), STR("EaterLoc"), STR("BookBlockerBox")}) { Call c(objectProperty(o, n), STR("GetCollisionEnabled")); s += " " + plain(n) + (c.run() && c.get<uint8_t>(STR("ReturnValue")) ? " solid" : " open"); }
+        Call shut(objectProperty(o, STR("Door")), STR("GetActorEnableCollision"));
+        struct List { UObject** data; int32 num, max; };
+        const auto* list = o->GetValuePtrByPropertyNameInChain<List>(STR("BossFightActivatables"));
+        return s + ", to wake " + std::to_string(list ? list->num : -1) + ", door " + (shut.run() && shut.get<bool>(STR("ReturnValue")) ? "there" : "not there");
+    }
+    if (what == "lock") { // the nearest chest gets a lock for what this player picked up last
+        UObject* o = closest(STR("Chest_C"), at, [](UObject* x) { Call c(x, STR("GetSavableActorDataAtIndex")); return toVec(static_cast<AActor*>(x)->K2_GetActorLocation()).length() > 1 && c.run() && !c.get<bool>(STR("ValueAsBool")); });
+        Call get(UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Game/Blueprints/ActiveSaveGetter.Default__ActiveSaveGetter_C")), STR("GetCurrentlyActiveSave"));
+        get.set(STR("__WorldContext"), static_cast<UObject*>(me));
+        UObject* save = get.run() ? get.get<UObject*>(STR("Save")) : nullptr;
+        struct Item { UObject* what; int32 count, pad, next, index; }; struct List { Item* data; int32 num, max; };
+        const auto* items = save ? save->GetValuePtrByPropertyNameInChain<List>(STR("InventoryContents")) : nullptr;
+        UObject* key = nullptr;
+        for (int32 i = 0; items && i < items->num; ++i) if (items->data[i].what && items->data[i].count > 0 && items->data[i].count < 1000) key = items->data[i].what;
+        auto* uses = o ? o->GetValuePtrByPropertyNameInChain<bool>(STR("ConsumeKey")) : nullptr;
+        if (!key || !uses) return "nothing to lock";
+        *uses = true; setObject(o, STR("RequiredKey"), key);
+        return "locked " + plain(o->GetName()) + " for " + plain(key->GetName());
+    }
     if (what == "state") { // of this player and the nearest Queen or Whale King
         const auto* h = me->GetValuePtrByPropertyNameInChain<float>(STR("Health"));
         std::string s = "state: health " + std::to_string(int(h ? *h : -1)) + (flag(me, STR("Grabbed")) ? ", grabbed" : "") + (flag(me, STR("KnockedDown")) ? ", on the ground" : "") + " at " + where(at);
@@ -192,7 +216,7 @@ std::string tryOut(const std::string& all, AActor* me, Vec3 at) {
     }
     if (what == "item" || what == "chest") { // the nearest one still there
         UObject* o = what == "item" ? closest(STR("ItemPickup_Base_C"), at, [](UObject* x) { return toVec(static_cast<AActor*>(x)->K2_GetActorLocation()).length() > 1 && !plain(x->GetName()).ends_with("_C") && plain(x->GetName()).find("_C_214") == std::string::npos && !flag(x, STR("IsADrop")) && !flag(x, STR("TransientPickup")) && !flag(x, STR("Acquired")) && !plain(x->GetName()).empty(); })
-                                    : closest(STR("Chest_C"), at, [](UObject* x) { Call s(x, STR("GetSavableActorDataAtIndex")); return s.run() && !s.get<bool>(STR("ValueAsBool")); });
+                                    : closest(STR("Chest_C"), at, [](UObject* x) { Call s(x, STR("GetSavableActorDataAtIndex")); return toVec(static_cast<AActor*>(x)->K2_GetActorLocation()).length() > 1 && s.run() && !s.get<bool>(STR("ValueAsBool")); });
         if (!o) return "no " + what;
         const bool ok = what == "item" ? Call(o, STR("Interact")).set(STR("PlayerInteracting"), static_cast<UObject*>(me)).run() : Call(o, STR("Open")).run();
         return (ok ? "took " : "could not take ") + plain(o->GetName()) + " " + std::to_string(int((placeOf(o) - at).length() / 100)) + " m away";
