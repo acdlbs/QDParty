@@ -13,12 +13,12 @@ bool newer(uint32_t a, uint32_t b) { return static_cast<int32_t>(a - b) > 0; }
 
 Writer Session::header(Kind k, uint64_t token) { Writer w; w.num(kMagic); w.num(static_cast<uint8_t>(k)); w.num(token); return w; }
 
-void Session::reset() { peers.clear(); names.clear(); st = State::Idle; me = 0; err.clear(); lastHello = -1; }
+void Session::reset() { peers.clear(); names.clear(); st = State::Idle; me = 0; err.clear(); cutOff = false; lastHello = -1; }
 
 void Session::host(Config c) { leave(); reset(); cfg = std::move(c); st = State::Hosting; names[0] = cfg.name; }
 
 void Session::join(Config c, Endpoint at, double now) {
-    leave(); reset(); cfg = std::move(c); hostAt = at; myNonce = random(); clock = joinStarted = now; st = State::Joining;
+    leave(); reset(); cfg = std::move(c); hostAt = at; myNonce = random(); clock = joinStarted = now; lastHello = -1; st = State::Joining;
 }
 
 void Session::leave() {
@@ -97,7 +97,7 @@ void Session::update(double now) {
         if (now - p.lastPing >= kPingEvery) { p.lastPing = now; Writer w; w.num(now); transmit(p, Kind::Ping, w.out); }
     }
     for (int id : gone) {
-        if (st == State::Joined) return fail("The connection to the host was lost.");
+        if (st == State::Joined) { fail("The connection to the host was lost."); cutOff = true; return; }
         drop(id, true);
     }
 }
@@ -111,6 +111,7 @@ void Session::handleHello(const Endpoint& from, Reader& r) {
     if (build != cfg.gameBuild) return reject("The host has a different version of the game.");
     int id = 0;
     for (auto& [i, p] : peers) if (p.nonce == nonce && p.at == from) id = i; // our Welcome was lost: answer again
+    if (!id) for (auto& [i, p] : peers) if (p.at == from && clock - p.lastHeard > 1) { drop(i, true); break; } // the same player, back after a break
     const bool isNew = !id;
     if (isNew) {
         for (int i = 1; i < kMaxPlayers && !id; ++i) if (!peers.count(i)) id = i;
@@ -156,7 +157,7 @@ void Session::handle(const Endpoint& from, std::span<const uint8_t> packet) {
     total.in += packet.size();
     switch (kind) {
     case Kind::Ping: transmit(p, Kind::Pong, r.rest()); break;
-    case Kind::Pong: { const double t = r.num<double>(); if (r.done() && t <= clock && clock - t < 10) p.rtt = p.rtt * 0.8 + (clock - t) * 0.2; break; }
+    case Kind::Pong: { const double t = r.num<double>(); if (r.done() && t <= clock && clock - t < 10) { p.rtt = p.measured ? p.rtt * 0.8 + (clock - t) * 0.2 : clock - t; p.measured = true; } break; }
     case Kind::Ack: { const auto a = r.num<uint32_t>(); if (r.done()) while (!p.pending.empty() && !newer(p.pending.front().seq, a)) p.pending.pop_front(); break; }
     case Kind::Bye: if (st == State::Joined) fail("The host ended the session."); else drop(id, true); break;
     case Kind::Unreliable: deliver(id, r, false); break;

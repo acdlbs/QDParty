@@ -127,6 +127,8 @@ void Hud::draw(UObject* hud, int width, int height) {
         text(m.name + (m.down ? "  DOWN" : m.here ? "" : "  elsewhere"), m.down ? blood : own(m.player), x, y, 1.3f, false);
         rect(dark, x, y + 26 * unit, w, 9 * unit);
         rect(blood, x, y + 26 * unit, w * share, 9 * unit);
+        if (m.silent) text("no signal", gold, x + w + 14 * unit, y + 18 * unit, 1.05f, false);
+        else if (m.ping >= 0) text(std::to_string(m.ping) + " ms", m.ping >= 200 ? gold : Color{0.5f, 0.48f, 0.42f, 0.8f}, x + w + 14 * unit, y + 18 * unit, 1.05f, false);
         y += 52 * unit;
         if (!m.here || m.distance > 6000) continue;
         Call project(hud, STR("Project"));
@@ -136,6 +138,7 @@ void Hud::draw(UObject* hud, int width, int height) {
         if (at.z <= 0 || at.x < 0 || at.x > width || at.y < 0 || at.y > height) continue; // behind, or off the screen
         text(m.down ? "Raise " + m.name : m.name, m.down ? gold : own(m.player), at.x, at.y, m.down ? 1.5f : 1.1f, true);
     }
+    if (!warning.empty()) { text(warning, gold, 40 * unit, y, 1.2f, false); y += 32 * unit; }
     y += 12 * unit;
     for (const auto& l : feed.shown) { text(l.text, own(l.player), 40 * unit, y, 1.35f, false); y += 32 * unit; }
     for (const auto& m : marks) {

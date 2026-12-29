@@ -65,6 +65,9 @@ public:
     struct Sample { double t; Vec3 pos, vel; float yaw; };
     float teleport = 1000.f;      // a jump longer than this (10 m) is made in one step, at its own moment
     float fastest = 4000.f;       // and so is one of over 2 m that would take more speed than this
+    // After a gap it was shown where it probably went. When the truth comes and is another, it glides there instead of
+    // jumping, unless it is further off than this. 0: always exact.
+    float soft = 0;
     // One that arrives after a newer one still tells where it was in between.
     void push(Sample s) {
         auto at = q.end();
@@ -75,6 +78,28 @@ public:
     }
     // out.vel is the speed actually shown, so that what is moved can also walk at that speed.
     bool sample(double t, Sample& out) {
+        if (!exact(t, out)) return false;
+        if (soft <= 0) return true;
+        const bool guess = t > q.back().t;
+        if (shown && t > last.t && guessed && !guess) {
+            const Vec3 miss = last.pos + last.vel * static_cast<float>(std::min(t - last.t, 0.05)) - out.pos;
+            const float gap = miss.length();
+            off = gap > 3 && gap < soft ? miss : Vec3{};
+            offYaw = gap < soft ? wrapDegrees(last.yaw - out.yaw) : 0; offSince = t;
+        }
+        const float left = static_cast<float>(std::exp((offSince - t) / 0.08));
+        if (left > 0.01f && left <= 1.f) { out.pos = out.pos + off * left; out.yaw = wrapDegrees(out.yaw + offYaw * left); }
+        if (!shown || t >= last.t) { last = out; last.t = t; guessed = guess; shown = true; }
+        return true;
+    }
+    void clear() { q.clear(); shown = guessed = false; off = {}; offYaw = 0; }
+private:
+    bool shown = false, guessed = false;
+    Sample last{};
+    Vec3 off;
+    float offYaw = 0;
+    double offSince = -1e9;
+    bool exact(double t, Sample& out) {
         if (q.empty()) return false;
         while (q.size() > 2 && q[1].t <= t) q.pop_front();
         const Sample& a = q.front();
@@ -91,8 +116,6 @@ public:
         out = {t, a.pos + (b.pos - a.pos) * f, pace, wrapDegrees(a.yaw + wrapDegrees(b.yaw - a.yaw) * f)};
         return true;
     }
-    void clear() { q.clear(); }
-private:
     // Past the newest state: carry on for a moment, then wait.
     static void ahead(const Sample& s, Vec3 pace, double t, Sample& out) {
         out = s;

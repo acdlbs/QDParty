@@ -24,13 +24,15 @@ class BadConnection final : public Datagrams {
 public:
     explicit BadConnection(Datagrams& real) : net(real) {}
     double lag = 0, jitter = 0, loss = 0; // seconds, seconds, share; each way
+    bool cut = false; // nothing gets through, either way
     std::function<double()> clock;
     void send(const Endpoint& to, std::span<const uint8_t> data) override {
+        if (cut) return;
         if (lag <= 0 && jitter <= 0 && loss <= 0) return net.send(to, data);
         if (chance(rng) < loss) return;
         late.push_back({clock() + lag + jitter * chance(rng), to, Bytes(data.begin(), data.end())});
     }
-    bool receive(Endpoint& from, Bytes& data) override { flush(); return net.receive(from, data); }
+    bool receive(Endpoint& from, Bytes& data) override { flush(); while (net.receive(from, data)) if (!cut) return true; return false; }
     void flush() { if (late.empty()) return; const double now = clock(); std::erase_if(late, [&](const Late& l) { if (l.due > now) return false; net.send(l.to, l.data); return true; }); }
 private:
     struct Late { double due; Endpoint to; Bytes data; };

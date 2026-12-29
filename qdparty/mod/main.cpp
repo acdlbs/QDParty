@@ -35,13 +35,13 @@ struct Settings {
     bool testRegroup = false;
     float testBeside = 250, testHealth = 0, testRescue = 0;
     std::string testHazard, testRest;
-    double testLeave = 0, testStall = 0;
+    double testLeave = 0, testStall = 0, testCut = 0, testCutFor = 2;
     bool testDodge = false;
     bool testWake = false;
     std::string testTrials;
     int testSlot = -1;
     std::string save = "continue", testMenu, look;
-    bool steam = true, shareItems = true;
+    bool steam = true, shareItems = true, showPing = true;
     std::string pingKey = "MiddleMouseButton", pingPad = "Gamepad_RightThumbstick"; // the engine's names for them
     float bossHealth = 0.6f; // how much more a boss takes to beat for every further player
     float testStep = 0, testLag = 0, testJitter = 0, testLoss = 0;
@@ -77,6 +77,9 @@ struct Settings {
             if (k == "Save") s.save = v;             // continue, fresh or same
             if (k == "Look") s.look = v;
             if (k == "Steam") s.steam = v != "0";
+            if (k == "ShowPing") s.showPing = v != "0";
+            if (k == "TestCut") s.testCut = std::atof(v.c_str());       // every so many seconds nothing gets through,
+            if (k == "TestCutFor") s.testCutFor = std::atof(v.c_str()); // for this long
             if (k == "PingKey") s.pingKey = v;
             if (k == "PingPad") s.pingPad = v;
             if (k == "ShareItems") s.shareItems = v != "0";
@@ -138,7 +141,7 @@ std::string newKey() {
 
 class QDParty final : public CppUserModBase {
     enum Command { None, Host, Join, Leave, Regroup, OwnSave };
-    struct Teammate { double sent = 0; qdp::RemoteClock clock{1.0 / 30}; qdp::Interpolator motion; qdp::TeammateBody body; uint32_t level = 0; float health = 0, maxHealth = 100; bool down = false; float raising = 0; bool falling = false, watching = false; uint32_t attacks = 0, area = 0; double heard = -1e9, downAt = 0; };
+    struct Teammate { double sent = 0; qdp::RemoteClock clock{1.0 / 30}; qdp::Interpolator motion; qdp::TeammateBody body; uint32_t level = 0; float health = 0, maxHealth = 100; bool down = false; float raising = 0; bool falling = false, watching = false; uint32_t attacks = 0, area = 0; double heard = -1e9, downAt = 0; int ping = 0; };
 
     std::atomic<int> command{None}; // keys arrive on UE4SS's thread, everything else runs on the game's
     qdp::UdpSocket socket;
@@ -207,8 +210,10 @@ class QDParty final : public CppUserModBase {
     float hurtSent = 0, hurtTaken = 0;
     struct Blow { qdp::Hurt hurt; double heard; };
     std::vector<Blow> blows; // joined: the host's enemies' hits, each waiting for its moment on this screen
-    int dodged = 0, blocked = 0;
-    double stallAt = 0;
+    int dodged = 0, blocked = 0, tooLate = 0;
+    qdp::Invitation lastJoin; double reconnectUntil = 0, nextReconnect = 0, joinedAt = 0, silentSince = 0; bool goToTeam = false;
+    qdp::Session::Traffic lossWas; double nextLoss = 0; float lossNow = 0; bool showPing = true;
+    double stallAt = 0, cutAt = 0;
     double spent = 0, longest = 0, longestFrame = 0, lastTick = 0, countedFrom = 0;
     int frames = 0;
     double nextRecord = 0;
@@ -227,7 +232,7 @@ class QDParty final : public CppUserModBase {
 public:
     QDParty() {
         ModName = STR("QDParty");
-        ModVersion = STR("0.14.0");
+        ModVersion = STR("0.15.0");
         ModDescription = STR("Co-op for Queen's Domain");
         const Input::Handler::ModifierKeyArray ctrl{Input::ModifierKey::CONTROL};
         register_keydown_event(Input::Key::F5, ctrl, [this] { command = Host; });
@@ -342,6 +347,29 @@ private:
         });
     }
 
+    // What is needed to come back after a crash: the invitation used, or the key hosted with. Only in this file.
+    static std::filesystem::path lastFile() { return Settings::file().replace_extension(".last"); }
+    static long long today() { return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
+    static void remember(const std::string& what, const std::string& value) { std::ofstream(lastFile(), std::ios::trunc) << what << "\n" << today() << "\n" << value << "\n"; }
+    static std::string remembered(const std::string& what) {
+        std::ifstream in(lastFile()); std::string w, at, value;
+        if (!std::getline(in, w) || !std::getline(in, at) || !std::getline(in, value) || w != what) return {};
+        const long long age = today() - std::atoll(at.c_str());
+        return age >= 0 && age < 12 * 3600 ? value : std::string{};
+    }
+    static void forgetLast() { std::error_code e; std::filesystem::remove(lastFile(), e); }
+
+    // After the connection broke: back to the same host, for some minutes.
+    void reconnect(double now) {
+        if (reconnectUntil <= 0) return;
+        if (shown == qdp::Session::State::Joined) { reconnectUntil = 0; return; }
+        if (shown != qdp::Session::State::Failed) return;
+        if (now > reconnectUntil) { reconnectUntil = 0; return tell("The host could not be reached any more. F9 to rejoin"); }
+        if (now < nextReconnect || !game.pawn(now) || waiting != None) return;
+        nextReconnect = now + 2;
+        connect(lastJoin, now);
+    }
+
     void forget(int p) { auto& t = team[static_cast<size_t>(p)]; t.body.remove(); t.motion.clear(); t.clock.reset(); t.heard = -1e9; t.sent = 0; enemies.counted[static_cast<size_t>(p)] = 0; }
 
     void tick() {
@@ -383,15 +411,25 @@ private:
             if (c == Leave || c == Regroup || now - pawnSince > 8 || !game.pawn(now)) { command = None; run(c, now); }
             else if (now >= noticeUntil) tell("One moment...");
         }
+        if (static const auto t = Settings::load(); Settings::testing() && t.testCut > 0 && (cutAt > 0 || shown == qdp::Session::State::Joined)) {
+            if (cutAt == 0) cutAt = now + t.testCut;
+            const bool cut = now > cutAt && now < cutAt + t.testCutFor;
+            if (cut != connection.cut) log(cut ? "test: connection cut" : "test: connection back");
+            connection.cut = cut;
+            if (now > cutAt + t.testCutFor) cutAt = now + t.testCut;
+        }
         proceed(now);
+        reconnect(now);
         menu(now);
         session.update(now);
         connection.flush();
         using S = qdp::Session::State;
         if (session.state() != shown) {
             shown = session.state();
-            if (shown == S::Joined) tell("You joined the host");
-            if (shown == S::Failed) tell(session.error());
+            silentSince = now;
+            if (shown == S::Joined) { tell(reconnectUntil > 0 ? "You are back with the host" : "You joined the host"); reconnectUntil = 0; joinedAt = now; remember("join", lastJoin.text()); }
+            if (shown == S::Failed && session.lost()) reconnectUntil = now + 180;
+            if (shown == S::Failed) { if (reconnectUntil <= 0 || session.lost()) tell(session.lost() ? "Connection lost. Reconnecting..." : session.error()); else { notice = "Reconnecting..."; noticeUntil = now + 5; } }
             if (shown == S::Failed || shown == S::Idle) {
                 for (int i = 0; i < qdp::kMaxPlayers; ++i) forget(i);
                 enemies.release();
@@ -405,13 +443,17 @@ private:
                 mortality.stop(game, now);
                 hud.clear();
                 marks.all.clear();
-            } else if (shown == S::Hosting || shown == S::Joined) { shots.start(shown == S::Hosting); hazards.start(shown == S::Hosting); rules.start(shown == S::Hosting); bossHealth = Settings::load().bossHealth; { const auto s = Settings::load(); world.shareItems = s.shareItems; pingKey = wide(s.pingKey); pingPad = wide(s.pingPad); } mortality.start(); world.start(); }
+            } else if (shown == S::Hosting || shown == S::Joined) { shots.start(shown == S::Hosting); hazards.start(shown == S::Hosting); rules.start(shown == S::Hosting); bossHealth = Settings::load().bossHealth; { const auto s = Settings::load(); world.shareItems = s.shareItems; showPing = s.showPing; pingKey = wide(s.pingKey); pingPad = wide(s.pingPad); } mortality.start(); world.start(); }
             if (const double d = Settings::testing() ? Settings::load().testDownTime : 0; d > 0) mortality.rule.firstTime = mortality.rule.leastTime = d;
         }
         if (shown != S::Hosting && shown != S::Joined) { hud.small = now < noticeUntil ? notice : std::string{}; return; }
         const auto me = game.localPlayer(now);
         if (me) enemies.scan(me->level);
         party(me, now);
+        if (goToTeam && me && shown == S::Joined && now - joinedAt > 3 && goingTo < 0) { // rejoined: beside the others again
+            if (now - joinedAt > 20) goToTeam = false;
+            for (auto& t : team) if (now - t.heard < 1 && t.level == me->level && !t.down && t.health > 0) { goToTeam = false; lastHurt = -1e9; regroup(now); break; }
+        }
         showMarks(me, now);
         const int players = 1 + static_cast<int>(std::count_if(team.begin(), team.end(), [&](const Teammate& t) { return me && t.level == me->level && now - t.heard < 5; }));
         rules.together = players > 1;
@@ -439,7 +481,7 @@ private:
         }
         if (me && me->lastAttack != lastAttack) { if (lastAttack >= 0) ++attacks; lastAttack = me->lastAttack; }
         if (me && qdp::due(nextState, now, 1.0 / 30)) {
-            qdp::PlayerState s; s.sent = now; s.level = me->level; s.pos = me->pos; s.vel = me->vel; s.yaw = me->yaw; s.health = mortality.rule.down() ? 0 : me->health; s.maxHealth = me->maxHealth; s.down = mortality.rule.down(); s.raise = mortality.rule.progress(); s.falling = me->falling; s.attacks = attacks; s.watching = me->watching; s.area = game.area(now); s.look = static_cast<uint8_t>(look);
+            qdp::PlayerState s; s.sent = now; s.level = me->level; s.pos = me->pos; s.vel = me->vel; s.yaw = me->yaw; s.health = mortality.rule.down() ? 0 : me->health; s.maxHealth = me->maxHealth; s.down = mortality.rule.down(); s.raise = mortality.rule.progress(); s.falling = me->falling; s.attacks = attacks; s.watching = me->watching; s.area = game.area(now); s.look = static_cast<uint8_t>(look); s.ping = static_cast<uint16_t>(shown == S::Joined ? std::clamp(session.ping(0) * 1000, 0.0, 9999.0) : 0.0);
             session.send(s.encode(), false);
         }
         if (me && shown == S::Hosting && qdp::due(nextEnemies, now, 1.0 / 30)) { // those that move near a player; every second time all of them
@@ -482,7 +524,7 @@ private:
             for (size_t i = 1; i < players.size(); ++i) {
                 qdp::Interpolator::Sample s;
                 auto& t = team[i];
-                if (t.level == me->level && now - t.heard < 5 && t.motion.sample(t.clock.show(now), s)) players[i] = {true, s.pos, s.yaw, t.watching ? 0 : t.health};
+                if (t.level == me->level && now - t.heard < 5 && t.motion.sample(t.clock.show(now), s)) players[i] = {true, s.pos, s.yaw, t.watching || now - t.heard > 1 ? 0 : t.health}; // nor someone whose connection hangs: they could do nothing about it
             }
             std::vector<qdp::Vec3> near_{me->pos};
             for (size_t i = 1; i < players.size(); ++i) if (players[i].present) near_.push_back(players[i].pos);
@@ -632,12 +674,22 @@ private:
         int helpers = 0;
         const Teammate* fallen = nullptr;
         std::string fallenName;
+        if (now >= nextLoss) {
+            nextLoss = now + 4;
+            const auto t = session.traffic(); const auto due_ = t.expected - lossWas.expected, came = t.arrived - lossWas.arrived;
+            lossNow = due_ > 60 && due_ > came ? static_cast<float>(due_ - came) / due_ : 0; lossWas = t;
+        }
+        hud.warning.clear();
+        if (shown == qdp::Session::State::Joined && now - std::max(team[0].heard, silentSince) > 1.5) hud.warning = "No signal from the host for " + std::to_string(int(now - std::max(team[0].heard, silentSince))) + " s";
+        else if (lossNow > 0.08f) hud.warning = "Bad connection: " + std::to_string(int(lossNow * 100)) + " % is lost";
         for (size_t i = 0; i < team.size(); ++i) {
             auto& t = team[i];
             if (now - t.heard > 5) continue;
             qdp::Hud::Mate m;
             m.name = nameOf(static_cast<int>(i)); m.player = static_cast<int>(i);
             m.health = t.health; m.maxHealth = t.maxHealth; m.down = t.down;
+            m.silent = now - t.heard > 1;
+            if (showPing) m.ping = static_cast<int>(shown == qdp::Session::State::Hosting ? session.ping(static_cast<int>(i)) * 1000 : session.ping(0) * 1000 + t.ping);
             qdp::Interpolator::Sample s;
             m.here = me && t.level == me->level && t.motion.sample(t.clock.show(now), s);
             if (m.here) {
@@ -700,6 +752,7 @@ private:
             if (Settings::testing() && Settings::load().testDodge && b.hurt.enemy) if (const auto e = enemies.placeOf(b.hurt.enemy)) { // for tests: out of its reach just in time
                 const auto off = me - *e; me = me + off * (400 / std::max(off.length(), 1.f)); game.moveTo(now, me);
             }
+            if (enemies.showing() - b.hurt.sent > 1) { ++tooLate; return true; } // from while the connection hung
             if (const auto e = enemies.placeOf(b.hurt.enemy); e && b.hurt.dodged(me, *e)) { ++dodged; return true; }
             float lost = 0;
             const auto took = mortality.rule.safe(now) ? qdp::Game::Took::Nothing : game.hurtLocalPlayer(now, b.hurt, enemies.synced(b.hurt.enemy), lost);
@@ -716,7 +769,7 @@ private:
         const double secs = std::max(0.1, now - trafficAt);
         const auto lost = t.expected - trafficWas.expected, came = t.arrived - trafficWas.arrived;
         auto s = std::format("; connection: {:.0f} KB/s out, {:.0f} in, {:.1f} % lost", (t.out - trafficWas.out) / 1000.0 / secs, (t.in - trafficWas.in) / 1000.0 / secs, lost > came ? 100.0 * (lost - came) / lost : 0.0);
-        if (shown == qdp::Session::State::Joined) s += std::format(", host shown {:.0f} ms late, blows dodged {}, blocked {}", enemies.delay() * 1000, dodged, blocked);
+        if (shown == qdp::Session::State::Joined) s += std::format(", host shown {:.0f} ms late, blows dodged {}, blocked {}, too late {}", enemies.delay() * 1000, dodged, blocked, tooLate);
         trafficWas = t; trafficAt = now;
         return s;
     }
@@ -846,11 +899,13 @@ private:
             if (shown != S::Joining) v.push_back({"Go to a teammate", "", [this] { command = Regroup; page = Page::Closed; }, {}});
             v.push_back({shown == S::Hosting ? "Stop hosting" : "Leave", "", [this] { command = Leave; page = Page::Closed; }, {}});
         } else {
+            if (reconnectUntil > 0) v.push_back({"Stop reconnecting", "", [this] { command = Leave; page = Page::Closed; }, {}});
+            else if (const auto i = qdp::Invitation::read(remembered("join"))) v.push_back({"Rejoin the last game", "", [this, i] { invitation = i; goToTeam = true; command = Join; page = Page::Closed; }, {}});
             v.push_back({"Host a game", "", [this] { command = Host; page = Page::Closed; }, {}});
             v.push_back({"Join: paste a friend's invitation", "", [this] {
                 const auto i = qdp::Invitation::read(clipboard());
                 if (!i) return tell("Copy your friend's invitation first");
-                invitation = i; command = Join; page = Page::Closed; }, {}});
+                invitation = i; goToTeam = false; command = Join; page = Page::Closed; }, {}});
             if (const auto s = Settings::load(); !s.address.empty() && !s.key.empty()) v.push_back({"Join the address in qdparty.ini", "", [this] { invitation.reset(); command = Join; page = Page::Closed; }, {}});
             if (saves.shared(game, now)) v.push_back({"Return to your own save", "", [this] { command = OwnSave; page = Page::Closed; }, {}});
             else {
@@ -908,7 +963,9 @@ private:
 
     void run(int c, double now) {
         if (c == Regroup) return regroup(now);
-        waiting = None;
+        waiting = None; reconnectUntil = 0;
+        if (c != Join) goToTeam = false;
+        if (c == Leave && shown == qdp::Session::State::Hosting) forgetLast(); // ended on purpose: a new key next time
         if (c == Leave || session.state() != qdp::Session::State::Idle) { session.leave(); closeSteamAt = now + 1; } // the goodbye has to get out
         if (c == Leave) return tell("You left the session");
         if (c == OwnSave) { saves.back(game, now); return tell(saves.said); }
@@ -940,23 +997,33 @@ private:
         }
         const int c = waiting;
         waiting = None;
+        if (c == Host) return host();
+        const auto i = invitation;
+        invitation.reset();
+        if (i) connect(*i, now);
+    }
+    qdp::Session::Config prepare() {
         const auto s = Settings::load();
-        qdp::Session::Config config{s.name, s.key, qdp::Game::build(), 25.0}; // loading a level can take over ten seconds
         connection.clock = seconds; connection.lag = s.testLag / 1000; connection.jitter = s.testJitter / 1000; connection.loss = s.testLoss / 100;
         closeSteamAt = 0; link.closeAll();
-        if (c == Host) {
+        return {s.name, s.key, qdp::Game::build(), 25.0}; // loading a level can take over ten seconds
+    }
+    void host() {
+            auto config = prepare(); const auto s = Settings::load();
+            if (config.key.empty()) config.key = remembered("host"); // after a crash the friends' invitations still work
             if (config.key.empty()) config.key = newKey();
+            remember("host", config.key);
             key = config.key;
             const bool udp = socket.open(s.port);
             if (!udp && !link.ready()) return tell("UDP port " + std::to_string(s.port) + " is in use");
             link.open = true;
             session.host(config);
             log((udp ? "hosting on UDP port " + std::to_string(s.port) : "hosting through Steam only: UDP port " + std::to_string(s.port) + " is in use") + ", join key " + config.key);
-            return tell("Hosting. Press F9 to invite friends");
-        }
-        const auto i = invitation;
-        invitation.reset();
-        if (!i) return;
+            tell("Hosting. Press F9 to invite friends");
+    }
+    void connect(const qdp::Invitation& to, double now) {
+        auto config = prepare();
+        const auto* i = &to;
         config.key = i->key;
         std::optional<qdp::Endpoint> at;
         if (i->steam) {
@@ -967,8 +1034,9 @@ private:
         } else at = qdp::parseEndpoint(i->address, 27800);
         if (!at) return tell("The address could not be read");
         if (!socket.open(0) && !i->steam) return tell("No UDP port could be opened");
+        lastJoin = *i;
         session.join(config, *at, now);
-        tell("Joining...");
+        if (reconnectUntil <= 0) tell("Joining...");
     }
 
     void receive(int from, std::span<const uint8_t> d) {
@@ -1074,7 +1142,7 @@ private:
         t.sent = s->sent;
         if (t.level != s->level) { t.motion.clear(); t.level = s->level; }
         t.heard = seconds();
-        t.body.look = s->look;
+        t.body.look = s->look; t.ping = s->ping; t.motion.soft = 300;
         t.health = s->health;
         t.maxHealth = s->maxHealth;
         if (t.down != s->down) log("player " + std::to_string(from + 1) + (s->down ? " is down" : s->health > 0 ? " was raised" : " died"));

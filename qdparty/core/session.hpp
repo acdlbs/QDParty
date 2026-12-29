@@ -24,7 +24,7 @@ public:
 
 constexpr int kMaxPlayers = 4;
 constexpr size_t kMaxPayload = 1100;
-constexpr uint16_t kProtocol = 8;
+constexpr uint16_t kProtocol = 9;
 
 class Session {
 public:
@@ -53,6 +53,7 @@ public:
     State state() const { return st; }
     int self() const { return me; }
     const std::string& error() const { return err; }
+    bool lost() const { return cutOff; } // failed because the host was not heard any more; coming back may work
     const std::map<int, std::string>& players() const { return names; }
     struct Traffic { uint64_t out = 0, in = 0, expected = 0, arrived = 0; }; // bytes; and unreliable packets, to know the loss
     const Traffic& traffic() const { return total; }
@@ -63,6 +64,7 @@ private:
         Endpoint at;
         uint64_t token = 0, nonce = 0;
         double lastHeard = 0, lastPing = -1, rtt = 0.1;
+        bool measured = false;
         uint32_t sendSeq = 0;
         std::array<uint32_t, kMaxPlayers> recvSeq{}; // newest unreliable packet, per original sender
         std::array<uint64_t, kMaxPlayers> recvOlder{};       // which of the 64 before it came too
@@ -80,6 +82,7 @@ private:
     Config cfg;
     State st = State::Idle;
     std::string err;
+    bool cutOff = false;
     int me = 0;
     double clock = 0, joinStarted = 0, lastHello = -1;
     uint64_t myNonce = 0;

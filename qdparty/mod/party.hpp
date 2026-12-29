@@ -27,7 +27,7 @@ private:
 // Names, health and prompts, drawn with the game's own HUD.
 class Hud {
 public:
-    struct Mate { std::string name; int player = 0; Vec3 pos; float health = 0, maxHealth = 100, distance = 0; bool down = false, here = false; };
+    struct Mate { std::string name; int player = 0; Vec3 pos; float health = 0, maxHealth = 100, distance = 0; bool down = false, here = false; int ping = -1; bool silent = false; }; // ping: milliseconds, not shown below 0; silent: nothing heard for a moment
     struct Line { std::string text, value; bool title = false; }; // value: what can be changed with left and right
     std::vector<Line> menu; // open while there are lines
     int chosen = 0;
@@ -36,11 +36,12 @@ public:
     struct Mark { std::string text; Vec3 pos; int player = 0; };
     std::vector<Mark> marks; // what players point out
     Feed feed;
+    std::string warning;        // about the connection, below the teammates
     std::string message, small; // middle of the screen
     float progress = -1;        // bar under the message, 0 to 1; none below 0
     ~Hud() { if (active == this) active = nullptr; }
     void start();
-    void clear() { mates.clear(); marks.clear(); feed.clear(); message.clear(); small.clear(); progress = -1; }
+    void clear() { mates.clear(); marks.clear(); feed.clear(); warning.clear(); message.clear(); small.clear(); progress = -1; }
     int drawn = 0;
 private:
     static inline Hud* active = nullptr;

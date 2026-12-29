@@ -121,6 +121,27 @@ int main() {
         i.push({9.5, {500, 0, 0}, {}, 0}); i.push({9.53, {800, 0, 0}, {}, 0}); CHECK(i.sample(9.515, o) && o.pos.x == 500); CHECK(i.sample(9.531, o) && o.pos.x == 800); // 3 m in a moment: moved, not walked, and not early
         i.push({10, {90000, 0, 0}, {}, 0}); CHECK(i.sample(10, o) && o.pos.x == 90000);
     }
+    { // a gap while somebody turns round: glides to the truth instead of jumping; and without a gap it is exact
+        for (const bool gap : {false, true}) {
+            Interpolator soft, hard; soft.soft = 300; Interpolator::Sample a, b; float jumpSoft = 0, jumpHard = 0, end = 0; Vec3 was, wasHard; int k = 0;
+            const auto truth = [](double t) { return Vec3{static_cast<float>(t < 1 ? 500 * t : 1000 - 500 * t), 0, 0}; };
+            for (double t = 0; t < 2; t += 1 / 120.) {
+                for (; k / 30. < t + 0.05; ++k) if (!gap || k <= 30 || k > 36) { soft.push({k / 30., truth(k / 30.), {}, 0}); hard.push({k / 30., truth(k / 30.), {}, 0}); }
+                CHECK(soft.sample(t, a) && hard.sample(t, b));
+                if (t > 0) { jumpSoft = std::max(jumpSoft, (a.pos - was).length()); jumpHard = std::max(jumpHard, (b.pos - wasHard).length()); }
+                was = a.pos; wasHard = b.pos; end = (a.pos - b.pos).length(); if (!gap) CHECK(end < 0.01f);
+            }
+            CHECK(end < 1); if (gap) CHECK(jumpHard > 30 && jumpSoft < jumpHard * 0.5f);
+        }
+    }
+    { // the connection breaks: the player knows it was that, and comes back from the same address while the host still waits for the old one
+        Net n; Player h(n, 1), a(n, 2), b(n, 3); auto c = cfg("Host"); c.timeout = 25; h.s.host(c); auto ca = cfg("Ann"); ca.timeout = 3;
+        a.s.join(ca, {1, 27800}, 0); b.s.join(cfg("Bob"), {1, 27800}, 0); run(n, {&h, &a, &b}, 2); const int was = a.s.self();
+        n.loss = 1; run(n, {&h, &a, &b}, 5); CHECK(a.s.state() == Session::State::Failed && a.s.lost() && h.s.players().size() == 3);
+        n.loss = 0; a.s.join(ca, {1, 27800}, n.now); run(n, {&h, &a, &b}, 2);
+        CHECK(a.s.state() == Session::State::Joined && !a.s.lost() && a.s.self() == was && h.s.players().size() == 3 && b.s.players().size() == 3 && h.left.size() == 1);
+        h.s.leave(); run(n, {&h, &a}, 1); CHECK(a.s.state() == Session::State::Failed && !a.s.lost()); // ended by the host: no use in coming back
+    }
     { // one that was overtaken still counts, a repeat does not; an old one never brings back what was shown
         Interpolator i; Interpolator::Sample o; for (double t : {0., .1, .3, .2, .2}) i.push({t, {t == .2 ? 50.f : 0.f, 0, 0}, {}, 0}); CHECK(i.sample(.2, o) && o.pos.x == 50); CHECK(i.sample(.25, o) && std::abs(o.pos.x - 25) < .1f);
         i.push({.1, {99, 0, 0}, {}, 0}); CHECK(i.sample(.26, o) && o.pos.x < 25);

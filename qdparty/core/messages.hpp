@@ -42,15 +42,16 @@ struct PlayerState {
     uint32_t attacks = 0; // counts up with every attack
     bool watching = false; // a cutscene: nothing can hurt them
     uint32_t area = 0;     // hash of the name of the part of the map that is loaded around them
+    uint16_t ping = 0;     // milliseconds to the host and back; 0 from the host
     uint8_t look = 0;      // which character stands for them: a place in the list of looks
     Bytes encode() const {
         Writer w; w.num(static_cast<uint8_t>(Msg::PlayerState)); w.num(sent); w.num(level); w.vec(pos); w.vec(vel);
-        w.num(yaw); w.num(pitch); w.num(health); w.num(maxHealth); w.num(static_cast<uint8_t>(down)); w.num(raise); w.num(static_cast<uint8_t>(falling)); w.num(attacks); w.num(static_cast<uint8_t>(watching)); w.num(area); w.num(look); return w.out;
+        w.num(yaw); w.num(pitch); w.num(health); w.num(maxHealth); w.num(static_cast<uint8_t>(down)); w.num(raise); w.num(static_cast<uint8_t>(falling)); w.num(attacks); w.num(static_cast<uint8_t>(watching)); w.num(area); w.num(look); w.num(ping); return w.out;
     }
     static std::optional<PlayerState> decode(Reader& r) {
         PlayerState s; s.sent = r.num<double>(); s.level = r.num<uint32_t>(); s.pos = r.vec(); s.vel = r.vec();
         s.yaw = r.num<float>(); s.pitch = r.num<float>(); s.health = r.num<float>(); s.maxHealth = r.num<float>();
-        s.down = r.num<uint8_t>() != 0; s.raise = r.num<float>(); s.falling = r.num<uint8_t>() != 0; s.attacks = r.num<uint32_t>(); s.watching = r.num<uint8_t>() != 0; s.area = r.num<uint32_t>(); s.look = r.num<uint8_t>();
+        s.down = r.num<uint8_t>() != 0; s.raise = r.num<float>(); s.falling = r.num<uint8_t>() != 0; s.attacks = r.num<uint32_t>(); s.watching = r.num<uint8_t>() != 0; s.area = r.num<uint32_t>(); s.look = r.num<uint8_t>(); s.ping = r.num<uint16_t>();
         if (!r.done() || !sane(s.pos) || !sane(s.vel)) return std::nullopt;
         return s;
     }

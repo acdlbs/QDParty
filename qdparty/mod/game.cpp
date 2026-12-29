@@ -647,7 +647,7 @@ void Enemies::receive(const EnemyBatch& batch, double now) {
         auto& t = tracks[e.id];
         if (!e.dead && now - t.diedAt < 2) continue; // sent before it died, arrived after
         if (e.dead) t.diedAt = now;
-        if (!e.dead) t.motion.push({batch.sent, e.pos, {}, e.yaw});
+        if (!e.dead) { t.motion.soft = 300; t.motion.push({batch.sent, e.pos, {}, e.yaw}); }
         if (!e.dead && batch.sent < t.sent) continue; // overtaken: only where it was then is of use
         t.sent = std::max(t.sent, batch.sent);
         if (batch.sent > 0) t.counted = batch.counted[static_cast<size_t>(self)];
