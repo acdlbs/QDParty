@@ -3,7 +3,7 @@
 Our own co-op mod for Queen's Domain: a UE4SS 4.0.0 C++ mod, written from scratch. It needs no other co-op mod and
 contains no code or files of one.
 
-## Status: 0.13.0, playable by design, not yet played by people on different PCs
+## Status: 0.14.0, playable by design, not yet played by people on different PCs
 
 | | |
 |---|---|
@@ -28,6 +28,7 @@ contains no code or files of one.
 | Teammates' names, health and prompts on screen; a knight with axe that walks and swings | seen in screenshots |
 | Pointing things out | the middle mouse button, or pressing the right stick, marks the enemy, item, chest or place you look at for everyone, with a sound, for 12 s. A mark on an enemy moves with it. `PingKey` and `PingPad` in the settings change the buttons. Seen in all games with four players; pressed with a real mouse message, the gamepad button is not tried |
 | Telling teammates apart | every player has a colour (gold, blue, green, violet) for the name, marks, messages and the knight's armour, and a helmet of their own |
+| Choosing a character | in the menu (F9), "Teammates see you as", with a preview beside it; kept in the settings as `Look`, and can be changed while playing. 16 of the game's own characters: Dark Knight, Hero (the player's own body), King, Castle Knight, Undead Knight, Raider, Scientist, Librarian, Chef, Skeleton, Black Skeleton, Gargoyle, Dark Lord, Bone Machine, Mecha Knight, Fishman. Only the looks change. Each was looked at standing, walking, attacking, falling and down; four players with different ones saw each other's, also after a change |
 | Messages | who found an item or opened a chest that you were given a share of. Many at once are shortened |
 | Enemy shots | 8 arrows from a Mossy Archer flew at player 2, and player 2's copies were within 1 cm of the host's path at the same moment. Whether a shot hits is decided in the game of the player it hits. Arrows hurt player 2. Ground waves are passed on the same way |
 | Beams and lasers | the host's beams are shown to everyone where they are aimed: the Looker's, the Wheeler's, the large rusted robot's and Sipeha's sweeping one appeared in both games. Starts within a few cm of each other; the far end of a fast sweep can be over a metre apart for a moment. Their sounds are not passed on |

@@ -214,6 +214,58 @@ std::string tryOut(const std::string& all, AActor* me, Vec3 at) {
         }
         return s;
     }
+    if (what == "bones") { // of every character, in the body of a teammate that is here
+        UObject* actor = closest(STR("SkeletalMeshActor"), at, [](UObject*) { return true; });
+        UObject* c = objectProperty(actor, STR("SkeletalMeshComponent")); if (!c) return "bones: no body here";
+        std::string s = "bones:";
+        for (const auto* p : {STR("/Game/NPCs/Knight/Knight_mesh.Knight_mesh"), STR("/Game/Player/Assets/FPModel/Player2026/Player_FullChar_2026.Player_FullChar_2026"), STR("/Game/NPCs/Raider/Raider_Mesh.Raider_Mesh"), STR("/Game/NPCs/King/King.King"), STR("/Game/NPCs/Scientist/Scientist_Mesh.Scientist_Mesh"), STR("/Game/NPCs/Chef/Chef_Mesh.Chef_Mesh"), STR("/Game/NPCs/Merchant/Merchant_Mesh.Merchant_Mesh"), STR("/Game/NPCs/Librarian/Librarian_Mesh.Librarian_Mesh"),
+                STR("/Game/Enemies/JosamiKnight_00/Josami24/JosamiKnight.JosamiKnight"), STR("/Game/Enemies/JosamiLord/JosamiLord.JosamiLord"), STR("/Game/Enemies/Boner_00/Skeletons24/Boner_MediumArmor_Mesh.Boner_MediumArmor_Mesh"), STR("/Game/Enemies/Boner_00/Skeletons24/Boner_HeavyArmor_Mesh.Boner_HeavyArmor_Mesh"), STR("/Game/Enemies/FishManer_00/Fishmaner_New_Mesh.Fishmaner_New_Mesh"), STR("/Game/Enemies/Gargler_00/Gargler_Mesh.Gargler_Mesh"), STR("/Game/Enemies/MechaKnight/MechaKnight.MechaKnight"), STR("/Game/Enemies/BoneMachine/BoneMachine.BoneMachine"), STR("/Game/Enemies/Necronomicon/Zombie/NecroZombie_Mesh.NecroZombie_Mesh")}) {
+            UObject* mesh = loadAsset(p); s += "\nMESH " + plain(p) + (mesh ? "" : " not found"); if (!mesh) continue;
+            Call(c, STR("SetSkeletalMesh")).set(STR("NewMesh"), mesh).set(STR("bReinitPose"), true).run();
+            if (UObject* k = objectProperty(mesh, STR("Skeleton"))) s += " skeleton " + plain(k->GetName());
+            struct Names { FName* data; int32 num, max; };
+            Call all(c, STR("GetAllSocketNames")); if (!all.run()) { s += " no names"; continue; }
+            const auto n = all.get<Names>(STR("ReturnValue")); s += " :";
+            for (int32 i = 0; i < n.num; ++i) {
+                s += " " + plain(n.data[i].ToString());
+                Call up(c, STR("GetParentBone")); up.set(STR("BoneName"), n.data[i]); if (up.run()) s += "<" + plain(up.get<FName>(STR("ReturnValue")).ToString());
+                Call where3(c, STR("GetSocketTransform")); where3.set(STR("InSocketName"), n.data[i]).set(STR("TransformSpace"), uint8_t{2}); if (where3.run()) { const auto t = where3.get<Transform>(STR("ReturnValue")); s += std::format("@{:.0f},{:.0f},{:.0f}", t.position[0], t.position[1], t.position[2]); }
+            }
+        }
+        return s;
+    }
+    if (what == "models") { // what the game's characters are made of: mesh, equipment and where it is held
+        struct Arr { UObject** data; int32 num, max; };
+        std::string s = "models:";
+        const auto one = [&](UObject* c, const std::string& how) {
+            if (!c) return;
+            UObject* mesh = objectProperty(c, STR("SkeletalMesh")); if (!mesh) mesh = objectProperty(c, STR("StaticMesh"));
+            if (!mesh) return;
+            s += "\n      " + how + " " + plain(c->GetName()) + " = " + pathOf(mesh);
+            for (const auto* n : {STR("RelativeLocation"), STR("RelativeRotation"), STR("RelativeScale3D")}) if (const auto* v = valueOf<Vec3>(c, n)) s += std::format(" ({:.1f} {:.1f} {:.1f})", v->x, v->y, v->z);
+            if (auto* m = valueOf<Arr>(c, STR("OverrideMaterials"))) for (int32 i = 0; i < m->num; ++i) if (m->data[i]) s += " +" + pathOf(m->data[i]);
+        };
+        for (const auto* path : {STR("/Game/Enemies/JosamiLord/JosamiLord_BP"), STR("/Game/Enemies/JosamiLord/JosamiLord_DummyNPC"), STR("/Game/Enemies/UndeadKnight/UndeadKnight_BP"), STR("/Game/Enemies/BoneMachine/BoneMachine_BP"),
+                STR("/Game/Enemies/Boner_00/Skeletons24/Gray/Boner_Gray_DualSword_BP"), STR("/Game/Enemies/Boner_00/Skeletons24/Black/Boner_Black_Berserker_BP"), STR("/Game/Enemies/Boner_00/Skeletons24/Black/Boner_Black_Dominator_BP"),
+                STR("/Game/Enemies/FishManer_00/FishManer_Base_BP"), STR("/Game/Enemies/Gargler_00/Gargler_Base_BP"), STR("/Game/Enemies/Gargler_00/Gargler_Halberd_BP"), STR("/Game/Enemies/MechaKnight/MechaKnight_DualAxe_Base"), STR("/Game/Enemies/MechaKnight/MechaKnight_Lance_Base"),
+                STR("/Game/Enemies/Necronomicon/Zombie/NecroZombie_BP"), STR("/Game/Enemies/Queen/Queen_BP"), STR("/Game/NPCs/Knight/Knight_NPC_BP"), STR("/Game/NPCs/Knight/Knight_NPC_BP_Helmet"), STR("/Game/NPCs/Raider/Raider_NPC_BP"), STR("/Game/NPCs/King/King_NPC_BP")}) {
+            const StringType p = path; const auto name = p.substr(p.rfind(STR('/')) + 1);
+            auto* cls = static_cast<UClass*>(loadAsset((p + STR(".") + name + STR("_C")).c_str()));
+            s += "\n    " + plain(name) + (cls ? "" : ": not found");
+            if (!cls) continue;
+            one(objectProperty(cls->GetClassDefaultObject(), STR("Mesh")), "body");
+            for (UStruct* u = cls; u; u = u->GetSuperStruct()) {
+                if (UObject* scs = objectProperty(u, STR("SimpleConstructionScript"))) if (auto* nodes = valueOf<Arr>(scs, STR("AllNodes")))
+                    for (int32 i = 0; i < nodes->num; ++i) if (UObject* n = nodes->data[i]) { const auto* at = valueOf<FName>(n, STR("AttachToName")); one(objectProperty(n, STR("ComponentTemplate")), "at " + (at ? plain(at->ToString()) : std::string("?"))); }
+                if (UObject* h = objectProperty(u, STR("InheritableComponentHandler"))) if (auto* p2 = static_cast<FArrayProperty*>(h->GetPropertyByNameInChain(STR("Records")))) {
+                    struct Raw { uint8_t* data; int32 num, max; }; const auto& v = *p2->ContainerPtrToValuePtr<Raw>(h); auto* st = static_cast<FStructProperty*>(p2->GetInner()); int32 off = -1;
+                    for (FProperty* m : TFieldRange<FProperty>(static_cast<UStruct*>(st->GetStruct()), EFieldIterationFlags::None)) if (m->GetName() == STR("ComponentTemplate")) off = m->GetOffset_Internal();
+                    if (off >= 0) for (int32 i = 0; i < v.num; ++i) one(*reinterpret_cast<UObject**>(v.data + i * st->GetSize() + off), "changed");
+                }
+            }
+        }
+        return s;
+    }
     if (what == "state") { // of this player and the nearest Queen or Whale King
         const auto* h = valueOf<float>(me, STR("Health"));
         std::string s = "state: health " + std::to_string(int(h ? *h : -1)) + (flag(me, STR("Grabbed")) ? ", grabbed" : "") + (flag(me, STR("KnockedDown")) ? ", on the ground" : "") + " at " + where(at);

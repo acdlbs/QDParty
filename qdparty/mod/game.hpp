@@ -71,16 +71,19 @@ public:
     void remove();
     bool shown() const { return actor.Get() != nullptr; }
     int player = 0; // for the colour and the helmet
+    int look = 0;   // which of kLooks
     void colour(float much);
 private:
     RC::Unreal::FWeakObjectPtr actor;
-    std::array<RC::Unreal::FWeakObjectPtr, 2> worn; // helmet, axe
+    std::array<RC::Unreal::FWeakObjectPtr, 4> worn; // up to three pieces, and the mesh that is seen if the other only moves it
+    int lookShown = -1, playerShown = -1;
     double nextTry = 0, clipUntil = 0;
     const wchar_t* clip = nullptr;
     uint32_t attacksShown = 0;
     static constexpr float kTint = 1;
     void play(const wchar_t* name, bool loop, float rate);
-    void wear(size_t slot, RC::Unreal::AActor* beside, const wchar_t* mesh, const wchar_t* bone);
+    void wear(size_t slot, RC::Unreal::AActor* beside, const wchar_t* mesh, const wchar_t* bone, bool fitted = false);
+    void dress(RC::Unreal::AActor* beside, const wchar_t* skin);
     bool spawn(RC::Unreal::AActor* beside, Vec3 pos, float yaw);
 };
 

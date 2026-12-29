@@ -1,4 +1,5 @@
 #include "game.hpp"
+#include "looks.hpp"
 #include "reflect.hpp"
 #include <DynamicOutput/DynamicOutput.hpp>
 #include <Unreal/FMemory.hpp>
@@ -23,7 +24,6 @@ using namespace RC::Unreal;
 
 namespace qdp {
 namespace {
-constexpr auto kKnightMesh = STR("/Game/Enemies/JosamiKnight_00/Josami24/JosamiKnight.JosamiKnight");
 constexpr float kMeshYaw = -90.f; // the game's character meshes face +Y
 constexpr float kHalfHeight = 90.f;
 } // namespace
@@ -38,6 +38,26 @@ UObject* loadAsset(const TCHAR* path) {
     soft.name = FName(path, FNAME_Add);
     load.set(STR("Asset"), soft);
     return load.run() ? load.get<UObject*>(STR("ReturnValue")) : nullptr;
+}
+// "/Game/Folder/Name" is short for "/Game/Folder/Name.Name"
+static UObject* loadNamed(const StringType& path) { return loadAsset((path + STR(".") + path.substr(path.rfind(STR('/')) + 1)).c_str()); }
+static AActor* spawnPlain(AActor* beside, UClass* cls, const Transform& at) {
+    // Not UE4SS's own spawn helpers: their FinishSpawningActor has UE5's layout and never returns the actor on 4.27.
+    Call begin(gameplayStatics(), STR("BeginDeferredActorSpawnFromClass"));
+    begin.set(STR("WorldContextObject"), static_cast<UObject*>(beside)).set(STR("ActorClass"), cls).set(STR("SpawnTransform"), at)
+         .set(STR("CollisionHandlingOverride"), uint8_t{1}); // always spawn
+    return begin.run() ? begin.get<AActor*>(STR("ReturnValue")) : nullptr;
+}
+static bool finishSpawn(AActor* a, const Transform& at) {
+    Call finish(gameplayStatics(), STR("FinishSpawningActor"));
+    if (!finish.set(STR("Actor"), a).set(STR("SpawnTransform"), at).run()) return false;
+    a->SetActorEnableCollision(false);
+    return true;
+}
+static bool attachTo(UObject* part, UObject* parent, FName socket, bool stay = false) { // stay: where it is now
+    Call attach(part, STR("K2_AttachToComponent"));
+    return attach.set(STR("Parent"), parent).set(STR("SocketName"), socket)
+          .set(STR("LocationRule"), uint8_t(stay ? 1 : 2)).set(STR("RotationRule"), uint8_t(stay ? 1 : 2)).set(STR("ScaleRule"), uint8_t(stay ? 1 : 0)).run(); // 0 relative, 1 as in the world, 2 snap
 }
 UObject* gameplayStatics() { return UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Engine.Default__GameplayStatics")); }
 uint32_t nameHash(const StringType& s) { uint32_t h = 2166136261u; for (auto c : s) h = (h ^ static_cast<uint32_t>(c)) * 16777619u; return h; } // FNV-1a
@@ -327,50 +347,66 @@ std::optional<LocalPlayer> Game::localPlayer(double now) {
 }
 
 bool TeammateBody::spawn(AActor* beside, Vec3 pos, float yaw) {
+    const Look& l = kLooks[look];
     auto* cls = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/Engine.SkeletalMeshActor"));
-    UObject* mesh = loadAsset(kKnightMesh);
-    if (!cls || !mesh) { log(STR("the teammate's knight could not be loaded")); return false; }
-    // Not UE4SS's own spawn helpers: their FinishSpawningActor has UE5's layout and never returns the actor on 4.27.
+    UObject* mesh = loadNamed(l.mesh);
+    if (!cls || !mesh) { log(STR("a teammate's character could not be loaded")); return false; }
     const float half = yaw * 3.14159265f / 360.f;
-    const Transform at{{0, 0, std::sin(half), std::cos(half)}, {pos.x, pos.y, pos.z, 0}, {1, 1, 1, 0}};
-    auto* statics = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Engine.Default__GameplayStatics"));
-    Call begin(statics, STR("BeginDeferredActorSpawnFromClass"));
-    begin.set(STR("WorldContextObject"), static_cast<UObject*>(beside)).set(STR("ActorClass"), cls).set(STR("SpawnTransform"), at)
-         .set(STR("CollisionHandlingOverride"), uint8_t{1}); // always spawn
-    AActor* a = begin.run() ? begin.get<AActor*>(STR("ReturnValue")) : nullptr;
-    if (!a) { log(STR("the teammate's knight could not be made")); return false; }
+    const Transform at{{0, 0, std::sin(half), std::cos(half)}, {pos.x, pos.y, pos.z, 0}, {l.scale, l.scale, l.scale, 0}};
+    AActor* a = spawnPlain(beside, cls, at);
+    if (!a) { log(STR("a teammate's character could not be made")); return false; }
     actor = a;
-    Call finish(statics, STR("FinishSpawningActor"));
-    finish.set(STR("Actor"), a).set(STR("SpawnTransform"), at);
-    if (!finish.run()) { log(STR("the knight's spawn could not be finished")); remove(); return false; }
-    a->SetActorEnableCollision(false);
-    Call set(objectProperty(a, STR("SkeletalMeshComponent")), STR("SetSkeletalMesh"));
-    set.set(STR("NewMesh"), mesh).set(STR("bReinitPose"), true);
-    if (!set.run()) { log(STR("the knight's mesh could not be set")); remove(); return false; }
-    static const wchar_t* const helmets[] = {L"Josami_Head_00_SM", L"Josami_Head_01_SM", L"Josami_Head_02_SM", L"Josami_Head_03_SM"};
-    wear(0, beside, helmets[std::clamp(player, 0, 3)], L"head_xSocket");
-    wear(1, beside, L"Josami_Axe_SM", L"Weapon_R");
+    if (!finishSpawn(a, at)) { log(STR("the character's spawn could not be finished")); remove(); return false; }
+    UObject* body = objectProperty(a, STR("SkeletalMeshComponent"));
+    if (!Call(body, STR("SetSkeletalMesh")).set(STR("NewMesh"), mesh).set(STR("bReinitPose"), true).run()) { log(STR("the character's mesh could not be set")); remove(); return false; }
+    for (int32 i = 0; i < static_cast<int32>(l.materials.size()); ++i) if (l.materials[i]) if (UObject* m = loadNamed(l.materials[i])) Call(body, STR("SetMaterial")).set(STR("ElementIndex"), i).set(STR("Material"), m).run();
+    for (size_t i = 0; i < l.pieces.size(); ++i) if (l.pieces[i].mesh) wear(i, beside, l.pieces[i].mesh, l.pieces[i].socket, l.pieces[i].fitted);
+    if (look == 0) {
+        static const wchar_t* const helmets[] = {L"Josami_Head_00_SM", L"Josami_Head_01_SM", L"Josami_Head_02_SM", L"Josami_Head_03_SM"};
+        wear(0, beside, (STR("/Game/Enemies/JosamiKnight_00/Josami24/Equipment/") + StringType(helmets[std::clamp(player, 0, 3)])).c_str(), L"head_xSocket");
+    }
+    if (l.skin) dress(beside, l.skin);
     colour(kTint);
-    log(STR("a teammate's knight is in the level"));
+    lookShown = look; playerShown = player;
+    log(STR("a teammate is in the level"));
     return true;
+}
+
+// Shows another mesh that follows this one's bones, and hides this one.
+void TeammateBody::dress(AActor* beside, const wchar_t* skin) {
+    auto* cls = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/Engine.SkeletalMeshActor"));
+    UObject* mesh = loadNamed(skin);
+    UObject* body = objectProperty(actor.Get(), STR("SkeletalMeshComponent"));
+    const Transform at{{0, 0, 0, 1}, {0, 0, 0, 0}, {1, 1, 1, 0}};
+    AActor* a = cls && mesh ? spawnPlain(beside, cls, at) : nullptr;
+    if (!a) { log(STR("a character could not be dressed")); return; }
+    worn[3] = a;
+    if (!finishSpawn(a, at)) return;
+    UObject* seen = objectProperty(a, STR("SkeletalMeshComponent"));
+    Call(seen, STR("SetSkeletalMesh")).set(STR("NewMesh"), mesh).set(STR("bReinitPose"), true).run();
+    if (!attachTo(seen, body, FName())) { log(STR("a character's clothes could not be attached")); return; }
+    Call follow(seen, STR("SetMasterPoseComponent"));
+    if (!follow.set(STR("NewMasterBoneComponent"), body).set(STR("bForceUpdate"), true).run()) { log(STR("a character's clothes do not follow")); return; }
+    if (auto* tick = valueOf<uint8_t>(body, STR("VisibilityBasedAnimTickOption"))) *tick = 0; // it has to move while hidden
+    Call(body, STR("SetHiddenInGame")).set(STR("NewHidden"), true).set(STR("bPropagateToChildren"), false).run();
 }
 
 void TeammateBody::colour(float much) {
     const auto t = Game::tint(player);
     static constexpr float even[] = {1.4f, 2.f, 1.f, 1.6f}; // as strong to the eye
-    much *= even[std::clamp(player, 0, 3)];
+    much *= even[std::clamp(player, 0, 3)] * (look == 0 ? 1.f : 0.22f); // the others are told apart by what they are; their materials take the colour far more strongly
     const Vec3 c = Vec3{t.r * t.r * t.r, t.g * t.g * t.g, t.b * t.b * t.b} * much; // cubed: stronger colours, or blue looks like plain steel
     const auto dye = [&](UObject* part) {
         Call(part, STR("SetVectorParameterValueOnMaterials")).set(STR("ParameterName"), FName(STR("ColorChange"), FNAME_Add)).set(STR("ParameterValue"), c).run();
     };
     dye(objectProperty(actor.Get(), STR("SkeletalMeshComponent")));
-    for (auto& w : worn) if (UObject* a = w.Get()) dye(objectProperty(a, STR("StaticMeshComponent")));
+    for (size_t i = 0; i < worn.size(); ++i) if (UObject* a = worn[i].Get()) dye(objectProperty(a, i == 3 ? STR("SkeletalMeshComponent") : STR("StaticMeshComponent")));
 }
 
 void TeammateBody::play(const wchar_t* name, bool loop, float rate) {
     UObject* mesh = objectProperty(actor.Get(), STR("SkeletalMeshComponent"));
     if (name != clip || !loop) {
-        UObject* anim = loadAsset((STR("/Game/Enemies/JosamiKnight_00/Josami24/Animations/Axe/") + StringType(name) + STR(".") + name).c_str());
+        UObject* anim = loadNamed(name[0] == L'/' ? StringType(name) : StringType(kLooks[look].clips) + name);
         if (!anim) return;
         Call(mesh, STR("PlayAnimation")).set(STR("NewAnimToPlay"), anim).set(STR("bLooping"), loop).run();
         clip = name;
@@ -379,6 +415,9 @@ void TeammateBody::play(const wchar_t* name, bool loop, float rate) {
 }
 
 void TeammateBody::show(Game& game, double now, Vec3 pos, float yaw, const Pose& pose) {
+    if (look < 0 || look >= kLookCount) look = 0;
+    if (lookShown >= 0 && (look != lookShown || player != playerShown)) { remove(); nextTry = 0; } // chose another
+    const Look& l = kLooks[look];
     pos.z -= kHalfHeight; // a pawn's position is its middle, a mesh's its feet
     auto* a = static_cast<AActor*>(actor.Get());
     if (!a) {
@@ -387,52 +426,50 @@ void TeammateBody::show(Game& game, double now, Vec3 pos, float yaw, const Pose&
         nextTry = now + 5.0;
         clip = nullptr;
         attacksShown = pose.attacks;
+        LARGE_INTEGER a, b, f; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a);
         spawn(beside, pos, yaw + kMeshYaw);
+        QueryPerformanceCounter(&b);
+        log(STR("a teammate appears as ") + StringType(kLooks[look].key, kLooks[look].key + std::strlen(kLooks[look].key)) + STR(", took ") + std::to_wstring((b.QuadPart - a.QuadPart) * 1000 / f.QuadPart) + STR(" ms"));
         return;
     }
     FHitResult hit{};
     a->K2_SetActorLocationAndRotation(toUnreal(pos), facing(yaw + kMeshYaw), false, hit, true);
     const float speed = std::sqrt(pose.vel.x * pose.vel.x + pose.vel.y * pose.vel.y);
     if (pose.down) {
-        if (clip != std::wstring_view(L"JosamiKnight_Axe_Die")) play(L"JosamiKnight_Axe_Die", false, 1);
+        if (clip != l.die) play(l.die, false, 1);
     } else if (pose.attacks != attacksShown) {
         attacksShown = pose.attacks;
-        play(L"JosamiKnight_Axe_Attack1", false, 1.6f);
+        play(l.attack, false, l.attackRate);
         clipUntil = now + 0.7;
     } else if (now >= clipUntil) {
-        static const wchar_t* const idle = L"JosamiKnight_Axe_Idle", * const walk = L"JosamiKnight_Axe_Walk", * const fall = L"JosamiKnight_Axe_Falling";
-        if (pose.falling) play(fall, true, 1);
-        else if (speed > 40) play(walk, true, std::clamp(speed / 200.f, 0.5f, 3.f));
-        else play(idle, true, 1);
+        if (pose.falling) play(l.fall, true, 1);
+        else if (speed > 40) play(l.walk, true, std::clamp(speed / l.pace, 0.5f, 3.f));
+        else play(l.idle, true, 1);
     }
 }
 
-void TeammateBody::wear(size_t slot, AActor* beside, const wchar_t* meshName, const wchar_t* bone) {
+void TeammateBody::wear(size_t slot, AActor* beside, const wchar_t* meshName, const wchar_t* bone, bool fitted) {
     auto* cls = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/Engine.StaticMeshActor"));
-    UObject* mesh = loadAsset((STR("/Game/Enemies/JosamiKnight_00/Josami24/Equipment/") + StringType(meshName) + STR(".") + meshName).c_str());
-    if (!cls || !mesh) return;
+    UObject* mesh = loadNamed(meshName);
+    if (!cls || !mesh) { log(STR("not found: ") + StringType(meshName)); return; }
     const Transform at{{0, 0, 0, 1}, {0, 0, 0, 0}, {1, 1, 1, 0}};
-    auto* statics = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Engine.Default__GameplayStatics"));
-    Call begin(statics, STR("BeginDeferredActorSpawnFromClass"));
-    begin.set(STR("WorldContextObject"), static_cast<UObject*>(beside)).set(STR("ActorClass"), cls).set(STR("SpawnTransform"), at).set(STR("CollisionHandlingOverride"), uint8_t{1});
-    AActor* a = begin.run() ? begin.get<AActor*>(STR("ReturnValue")) : nullptr;
+    AActor* a = spawnPlain(beside, cls, at);
     if (!a) return;
     UObject* part = objectProperty(a, STR("StaticMeshComponent"));
     Call(part, STR("SetMobility")).set(STR("NewMobility"), uint8_t{2}).run(); // movable
     Call(part, STR("SetStaticMesh")).set(STR("NewMesh"), mesh).run();
-    Call(statics, STR("FinishSpawningActor")).set(STR("Actor"), a).set(STR("SpawnTransform"), at).run();
-    a->SetActorEnableCollision(false);
+    finishSpawn(a, at);
     worn[slot] = a;
-    Call attach(part, STR("K2_AttachToComponent"));
-    attach.set(STR("Parent"), objectProperty(actor.Get(), STR("SkeletalMeshComponent"))).set(STR("SocketName"), FName(bone, FNAME_Add))
-          .set(STR("LocationRule"), uint8_t{2}).set(STR("RotationRule"), uint8_t{2}).set(STR("ScaleRule"), uint8_t{0}); // snap, snap, keep
-    if (!attach.run()) log(STR("could not attach ") + StringType(meshName));
+    UObject* body = objectProperty(actor.Get(), STR("SkeletalMeshComponent"));
+    if (fitted) attachTo(part, body, FName());
+    if (!attachTo(part, body, FName(bone, FNAME_Add), fitted)) log(STR("could not attach ") + StringType(meshName));
 }
 
 void TeammateBody::remove() {
     for (auto& w : worn) { if (auto* a = static_cast<AActor*>(w.Get())) a->K2_DestroyActor(); w.Reset(); }
     if (auto* a = static_cast<AActor*>(actor.Get())) a->K2_DestroyActor();
     actor.Reset();
+    clip = nullptr; clipUntil = 0; lookShown = -1;
 }
 
 constexpr float kEnemyRange = 10'000.f; // 100 m around any player

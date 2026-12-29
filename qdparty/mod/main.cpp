@@ -2,6 +2,7 @@
 #include "game.hpp"
 #include "beams.hpp"
 #include "bosses.hpp"
+#include "looks.hpp"
 #include "party.hpp"
 #include "saves.hpp"
 #include "steam.hpp"
@@ -39,7 +40,7 @@ struct Settings {
     bool testWake = false;
     std::string testTrials;
     int testSlot = -1;
-    std::string save = "continue", testMenu;
+    std::string save = "continue", testMenu, look;
     bool steam = true, shareItems = true;
     std::string pingKey = "MiddleMouseButton", pingPad = "Gamepad_RightThumbstick"; // the engine's names for them
     float bossHealth = 0.6f; // how much more a boss takes to beat for every further player
@@ -74,6 +75,7 @@ struct Settings {
             if (k == "BossHealthPerPlayer") s.bossHealth = std::clamp(static_cast<float>(std::atof(v.c_str())), 0.f, 2.f);
             if (k == "TestHazard") s.testHazard = v; // class to make beside the teammate
             if (k == "Save") s.save = v;             // continue, fresh or same
+            if (k == "Look") s.look = v;
             if (k == "Steam") s.steam = v != "0";
             if (k == "PingKey") s.pingKey = v;
             if (k == "PingPad") s.pingPad = v;
@@ -107,6 +109,15 @@ struct Settings {
             if (k == "Port") { const int p = std::atoi(v.c_str()); if (p > 0 && p < 65536) s.port = static_cast<uint16_t>(p); }
         }
         return s;
+    }
+    // Changes one line of the file and leaves the rest as it is.
+    static bool keep(const std::string& name, const std::string& value) {
+        std::vector<std::string> lines; bool found = false;
+        { std::ifstream in(file()); std::error_code e; if (!in && std::filesystem::exists(file(), e)) return false; // unreadable now: do not lose it
+          for (std::string l; std::getline(in, l);) { if (!l.empty() && l.back() == '\r') l.pop_back(); const auto eq = l.find('='); if (eq != std::string::npos && l.substr(0, l.find_last_not_of(" \t", eq - 1) + 1) == name) { l = name + "=" + value; found = true; } lines.push_back(l); } }
+        if (!found) lines.push_back(name + "=" + value);
+        std::ofstream out(file(), std::ios::trunc); for (const auto& l : lines) out << l << '\n';
+        return out.good();
     }
 };
 
@@ -149,8 +160,10 @@ class QDParty final : public CppUserModBase {
     std::vector<qdp::Vec3> around; // host: where everybody is
     qdp::Rules rules;
     float bossHealth = 0.6f;
+    int look = 0; bool lookChanged = false; qdp::TeammateBody preview;
+    std::pair<int, std::string> gallery{-1, ""}; qdp::Vec3 galleryAt; float galleryYaw = 0; uint32_t galleryHits = 0; std::array<qdp::TeammateBody, 4> shownThere;
     // The menu
-    struct Item { std::string text, value; std::function<void()> enter; std::function<void(int)> turn; };
+    struct Item { std::string text, value; std::function<void()> enter; std::function<void(int)> turn; bool preview = false; };
     enum class Page { Closed, Main, Friends } page = Page::Closed;
     int chosen = 0;
     bool inputTaken = false;
@@ -214,7 +227,7 @@ class QDParty final : public CppUserModBase {
 public:
     QDParty() {
         ModName = STR("QDParty");
-        ModVersion = STR("0.13.0");
+        ModVersion = STR("0.14.0");
         ModDescription = STR("Co-op for Queen's Domain");
         const Input::Handler::ModifierKeyArray ctrl{Input::ModifierKey::CONTROL};
         register_keydown_event(Input::Key::F5, ctrl, [this] { command = Host; });
@@ -426,7 +439,7 @@ private:
         }
         if (me && me->lastAttack != lastAttack) { if (lastAttack >= 0) ++attacks; lastAttack = me->lastAttack; }
         if (me && qdp::due(nextState, now, 1.0 / 30)) {
-            qdp::PlayerState s; s.sent = now; s.level = me->level; s.pos = me->pos; s.vel = me->vel; s.yaw = me->yaw; s.health = mortality.rule.down() ? 0 : me->health; s.maxHealth = me->maxHealth; s.down = mortality.rule.down(); s.raise = mortality.rule.progress(); s.falling = me->falling; s.attacks = attacks; s.watching = me->watching; s.area = game.area(now);
+            qdp::PlayerState s; s.sent = now; s.level = me->level; s.pos = me->pos; s.vel = me->vel; s.yaw = me->yaw; s.health = mortality.rule.down() ? 0 : me->health; s.maxHealth = me->maxHealth; s.down = mortality.rule.down(); s.raise = mortality.rule.progress(); s.falling = me->falling; s.attacks = attacks; s.watching = me->watching; s.area = game.area(now); s.look = static_cast<uint8_t>(look);
             session.send(s.encode(), false);
         }
         if (me && shown == S::Hosting && qdp::due(nextEnemies, now, 1.0 / 30)) { // those that move near a player; every second time all of them
@@ -525,7 +538,7 @@ private:
             if (t0.testWake && !testWoken && now - describedAt > 4) { testWoken = true; log("test: walked into the reach of " + enemies.wakeNearest(me->pos)); }
             { // TestTrials=8 summon,14 lose: seconds after the start, and what
                 static std::vector<std::pair<double, std::string>> trials = [] { std::vector<std::pair<double, std::string>> v; std::stringstream in(t0.testTrials); for (std::string p; std::getline(in, p, ',');) v.push_back({std::atof(p.c_str()), p.substr(p.find(' ') + 1)}); return v; }();
-                if (!trials.empty() && now - describedAt > trials.front().first) { const auto what = trials.front().second; trials.erase(trials.begin()); if (what == "ping") pingAsked = true; else if (what == "visit item") { if (const auto to = world.nearest(me->pos)) game.moveTo(now, *to + qdp::Vec3{120, 60, 90}); } else if (what.starts_with("look player ") || what.starts_with("side player ")) { auto& t = team[static_cast<size_t>(what.back() - '1') % team.size()]; if (qdp::Interpolator::Sample s; t.motion.sample(t.clock.show(now), s)) { game.moveTo(now, s.pos + (what[0] == 's' ? qdp::Vec3{-150, 330, 20} : qdp::Vec3{-150, -330, 20})); game.look(now, s.pos); } } else if (what.starts_with("look ")) { const auto to = what == "look enemy" ? enemies.nearest(me->pos) : what == "look item" ? world.nearest(me->pos) : std::nullopt; if (to) game.look(now, *to); log("test: " + what + (to ? "" : ": nothing")); } else if (what.starts_with("tint ")) { for (auto& t : team) t.body.colour(std::stof(what.substr(5))); log("test: " + what); } else if (what == "regroup") { lastHurt = -1e9; regroup(now); } else if (what == "title") { log("test: to the title screen, slot " + std::to_string(saves.slot(game, now))); game.openLevel(now, "title_screen"); } else if (what == "beams") log("test: beams: " + beams.status()); else log("test: " + enemies.trial(what, game.pawn(now), me->pos)); }
+                if (!trials.empty() && now - describedAt > trials.front().first) { const auto what = trials.front().second; trials.erase(trials.begin()); if (what == "ping") pingAsked = true; else if (what.starts_with("gallery ")) { int first = 0; char w[16]{}; if (std::sscanf(what.c_str(), "gallery %d %15s", &first, w) == 2) { gallery = {first, w}; galleryAt = me->pos; galleryYaw = me->yaw; ++galleryHits; } } else if (what == "visit item") { if (const auto to = world.nearest(me->pos)) game.moveTo(now, *to + qdp::Vec3{120, 60, 90}); } else if (what.starts_with("look player ") || what.starts_with("side player ")) { auto& t = team[static_cast<size_t>(what.back() - '1') % team.size()]; if (qdp::Interpolator::Sample s; t.motion.sample(t.clock.show(now), s)) { game.moveTo(now, s.pos + (what[0] == 's' ? qdp::Vec3{-150, 330, 20} : qdp::Vec3{-150, -330, 20})); game.look(now, s.pos); } } else if (what.starts_with("look ")) { const auto to = what == "look enemy" ? enemies.nearest(me->pos) : what == "look item" ? world.nearest(me->pos) : std::nullopt; if (to) game.look(now, *to); log("test: " + what + (to ? "" : ": nothing")); } else if (what.starts_with("tint ")) { for (auto& t : team) t.body.colour(std::stof(what.substr(5))); log("test: " + what); } else if (what == "regroup") { lastHurt = -1e9; regroup(now); } else if (what == "title") { log("test: to the title screen, slot " + std::to_string(saves.slot(game, now))); game.openLevel(now, "title_screen"); } else if (what == "beams") log("test: beams: " + beams.status()); else log("test: " + enemies.trial(what, game.pawn(now), me->pos)); }
             }
             if (t0.testStall > 0) {
                 if (stallAt == 0) stallAt = now + t0.testStall;
@@ -599,6 +612,16 @@ private:
             t.body.player = static_cast<int>(&t - team.data());
             if (me && t.level == me->level && now - t.heard < 5 && t.motion.sample(t.clock.show(now), s)) t.body.show(game, now, s.pos, s.yaw, {s.vel, t.down, t.falling, t.attacks});
             else t.body.remove();
+        }
+        if (Settings::testing() && gallery.first >= 0 && me) { // for tests: some of the characters side by side
+            static double nextHit = 0; if (gallery.second == "attack" && now > nextHit) { nextHit = now + 0.9; ++galleryHits; }
+            const float y = galleryYaw * 3.14159265f / 180; const qdp::Vec3 ahead{std::cos(y), std::sin(y), 0}, right{-std::sin(y), std::cos(y), 0};
+            for (int i = 0; i < 4; ++i) {
+                auto& b = shownThere[static_cast<size_t>(i)]; b.look = gallery.first + i; b.player = i;
+                if (b.look >= qdp::kLookCount) { b.remove(); continue; }
+                const auto& w = gallery.second;
+                b.show(game, now, galleryAt + ahead * 300.f + right * ((i - 1.5f) * 140.f) + qdp::Vec3{0, 0, 75}, galleryYaw + (w == "back" ? 0.f : 180.f), {w == "walk" ? ahead * -450.f : qdp::Vec3{}, w == "die", w == "fall", w == "attack" ? galleryHits : 0u});
+            }
         }
     }
 
@@ -835,13 +858,14 @@ private:
                 v.push_back({"Play with", names[static_cast<int>(saveChoice)], {}, [this](int d) { saveChoice = static_cast<qdp::SaveChoice>((static_cast<int>(saveChoice) + 3 + d) % 3); }});
             }
         }
+        v.push_back({"Teammates see you as", qdp::kLooks[look].title, {}, [this](int d) { look = (look + qdp::kLookCount + d) % qdp::kLookCount; lookChanged = true; }, true});
         v.push_back({"Close", "", [this] { page = Page::Closed; }, {}});
         return v;
     }
 
     void menu(double now) {
         const bool here = game.pawn(now) != nullptr;
-        if (!saveChosen) { saveChosen = true; const auto w = Settings::load().save; saveChoice = w == "fresh" ? qdp::SaveChoice::Fresh : w == "same" ? qdp::SaveChoice::Same : qdp::SaveChoice::Continue; }
+        if (!saveChosen) { saveChosen = true; look = qdp::lookOf(Settings::load().look); const auto w = Settings::load().save; saveChoice = w == "fresh" ? qdp::SaveChoice::Fresh : w == "same" ? qdp::SaveChoice::Same : qdp::SaveChoice::Continue; }
         std::string test;
         if (Settings::testing() && now >= nextTestKey && here && game.levelName(now) != "title_screen") {
             nextTestKey = now + 1;
@@ -864,13 +888,20 @@ private:
             if (key_("b", {L"BackSpace", L"Gamepad_FaceButton_Right"})) { page = page == Page::Friends ? Page::Main : Page::Closed; chosen = 0; }
         }
         const bool open = page != Page::Closed;
+        if (lookChanged && !open) { lookChanged = false; if (!Settings::keep("Look", qdp::kLooks[look].key)) log("your look could not be kept in qdparty.ini"); }
         if (open != inputTaken) { inputTaken = open; if (open || !mortality.rule.down()) game.takeInput(now, open); }
         hud.menu.clear();
-        if (!open) return;
+        if (!open) { preview.remove(); return; }
         const auto v = items(now);
         using S = qdp::Session::State;
         hud.menu.push_back({page == Page::Friends ? "Invite a friend" : shown == S::Hosting ? "Hosting, " + std::to_string(session.players().size()) + " here" : shown == S::Joined ? "Playing together" : shown == S::Joining ? "Joining..." : "Play together", "", true});
         for (const auto& i : v) hud.menu.push_back({i.text, i.value, false});
+        const auto me = game.localPlayer(now);
+        if (me && page == Page::Main && v[static_cast<size_t>(std::clamp(chosen, 0, static_cast<int>(v.size()) - 1))].preview) { // beside the menu, as others see it
+            const float y = me->yaw * 3.14159265f / 180;
+            preview.look = look; preview.player = std::max(session.self(), 0);
+            preview.show(game, now, me->pos + qdp::Vec3{std::cos(y), std::sin(y), 0} * 270.f + qdp::Vec3{-std::sin(y), std::cos(y), 0} * 215.f, me->yaw + 200, {});
+        } else preview.remove();
         hud.chosen = std::clamp(chosen, 0, static_cast<int>(v.size()) - 1) + 1;
         hud.hint = now < noticeUntil ? notice : "Arrows: choose    Enter: select    F9: close";
     }
@@ -1043,6 +1074,7 @@ private:
         t.sent = s->sent;
         if (t.level != s->level) { t.motion.clear(); t.level = s->level; }
         t.heard = seconds();
+        t.body.look = s->look;
         t.health = s->health;
         t.maxHealth = s->maxHealth;
         if (t.down != s->down) log("player " + std::to_string(from + 1) + (s->down ? " is down" : s->health > 0 ? " was raised" : " died"));

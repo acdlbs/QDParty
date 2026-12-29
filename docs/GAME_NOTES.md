@@ -52,3 +52,12 @@ From the game's own class data and test runs with two copies of the game (see [`
 - Enemy materials share the vector parameter `ColorChange` (0,0,0 by default), which also colours the teammates' knights.
 - Not used by the game's own controls: the middle mouse button and pressing the right stick.
 - An item's name is the text `Name` of the data from the pickup's `GetPickupConfigData`. It can hold a place for a number, `{Num}`.
+
+## Characters
+
+- Two families share bone names, so one can wear the other's animations with `SetMasterPoseComponent`: `JosamiKnight`, `King` and
+  `Player_FullChar_2026` (the player's whole body, used in the intro); and `Knight_mesh` (friendly and undead knights), `Raider_Mesh`,
+  `Scientist_Mesh`, `Librarian_Mesh` and `Chef_Mesh`. The second of each has no walk of its own.
+- The mesh that leads has to be hidden with `SetHiddenInGame` and `VisibilityBasedAnimTickOption` 0, or it stops moving.
+- The knights' helmets are modelled in place on the standing body: attach them to the body first, then to the bone `Helmet` keeping
+  where they are.
