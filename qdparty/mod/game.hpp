@@ -23,7 +23,8 @@ class Game {
 public:
     RC::Unreal::AActor* pawn(double now);
     std::optional<LocalPlayer> localPlayer(double now); // nothing while there is no pawn (loading)
-    bool hurtLocalPlayer(double now, const Hurt& hurt); // false if nothing can hurt them now
+    enum class Took { Nothing, Blocked, Hurt };
+    Took hurtLocalPlayer(double now, const Hurt& hurt, RC::Unreal::UObject* by, float& lost); // by: this game's copy of the enemy
     std::string levelName(double now);  // "" while loading
     bool pressed(double now, const wchar_t* key); // by the person at this PC, this frame; also a gamepad's
     void takeInput(double now, bool on); // on: the player's character ignores keys
@@ -139,7 +140,8 @@ public:
     double showing() const { return shownNow; } // joined: the moment of the host's game now shown
     struct Stats { int fromHost = 0, matched = 0, unplaced = 0; float firstGap = 0, gap = 0, farthest = 0; uint32_t which = 0; } stats;           // gaps in cm, averages
 private:
-    struct Track { Interpolator motion; double heard = 0; double diedAt = -1e9; bool dead = false, killed = false, driven = false; float firstGap = -1, hostHp = 0, hp = -1; HealthView health; uint32_t counted = 0; double sent = 0; std::string hold; float holdRate = 1; int killTries = 0; double nextKill = 0; bool awake = false, boss = false, shownAwake = false; Vec3 at; double lacking = 0, nextSpawn = 0, nextStage = 0; std::optional<float> sword; int spawnTries = 0; RC::Unreal::FWeakObjectPtr enemy; };
+    static constexpr float kParts = 90'000; // more than any hit takes
+    struct Track { bool parts = false; Interpolator motion; double heard = 0; double diedAt = -1e9; bool dead = false, killed = false, driven = false; float firstGap = -1, hostHp = 0, hp = -1; HealthView health; uint32_t counted = 0; double sent = 0; std::string hold; float holdRate = 1; int killTries = 0; double nextKill = 0; bool awake = false, boss = false, shownAwake = false; Vec3 at; double lacking = 0, nextSpawn = 0, nextStage = 0; std::optional<float> sword; int spawnTries = 0; RC::Unreal::FWeakObjectPtr enemy; };
     std::map<uint32_t, RC::Unreal::FWeakObjectPtr> spawners; // and enemies placed in the level without one
     std::map<uint32_t, Track> tracks;
     struct Seen { RC::Unreal::FWeakObjectPtr enemy; Vec3 pos; std::string montage; float position = 0; bool holding = false; int repeats = 0; double began = 0, told = 0; Vec3 sentAt; float sentYaw = 0, sentHp = -1; double sent = 0, changed = 0; };
@@ -249,14 +251,15 @@ public:
     void update(Game& game, double now, const std::array<Player, kMaxPlayers>& players, Enemies& enemies, bool choose); // [0] is the host
     void hit(RC::Unreal::UObject* enemy, int player, float share, double now);
     void affect(RC::Unreal::UObject* body, const std::vector<Effect>& effects, RC::Unreal::UObject* by); // a hit on a teammate's body does this
+    void strike(RC::Unreal::UObject* body, RC::Unreal::UObject* by, float amount, uint8_t flags, Vec3 from); // before that
     void stop();
     std::string status() const; // for the log
     std::string awake() const;  // for tests: the state of every enemy that is fighting
 private:
     struct Choice { RC::Unreal::FWeakObjectPtr enemy; Threat threat; int player = 0; double seen = 0; bool attacking = false, sightOurs = false; };
     std::array<RC::Unreal::FWeakObjectPtr, kMaxPlayers> bodies;
-    std::array<std::vector<Effect>, kMaxPlayers> suffered;
-    std::array<RC::Unreal::FWeakObjectPtr, kMaxPlayers> struckBy;
+    struct Blow { RC::Unreal::FWeakObjectPtr by; float amount = 0; uint8_t flags = 0; Vec3 from; std::vector<Effect> effects; };
+    std::array<std::vector<Blow>, kMaxPlayers> struck; // since the last frame
     std::unordered_map<RC::Unreal::UObject*, Choice> choices;
     RC::Unreal::FWeakObjectPtr hostPawn;
     double nextSpawn = 0;

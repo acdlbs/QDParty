@@ -22,7 +22,57 @@ constexpr Known kKnown[] = {
     {Effect::GemCurse, STR("Damage.Tags.GemCurse"), nullptr}, {Effect::Binding, STR("Damage.Tags.ApplyBinding"), nullptr},
     {Effect::Wound, STR("Damage.Tags.ApplyWound"), STR("Damage.Data.WoundAmount")},
 };
+const RawArray* tagsIn(const uint8_t* damage, UStruct* type) {
+    if (damage && type) for (FProperty* p : TFieldRange<FProperty>(type, EFieldIterationFlags::None)) if (p->GetName() == STR("DamageTags") && p->GetSize() == 32) return reinterpret_cast<const RawArray*>(damage + p->GetOffset_Internal());
+    return nullptr;
+}
 } // namespace
+
+float amountIn(const uint8_t* damage, UStruct* type) {
+    if (damage && type) for (FProperty* p : TFieldRange<FProperty>(type, EFieldIterationFlags::None)) if (p->GetName() == STR("DamageAmount") && p->GetSize() == 4) return *reinterpret_cast<const float*>(damage + p->GetOffset_Internal());
+    return 0;
+}
+
+uint8_t flagsIn(const uint8_t* damage, UStruct* type) {
+    static const FName crush(STR("Damage.Tags.DeathCrush"), FNAME_Add), pit(STR("Damage.Tags.DeathPit"), FNAME_Add), tick(STR("Damage.Tags.DOTTick"), FNAME_Add), fire(STR("Damage.Tags.MagicFireInternalTick"), FNAME_Add),
+        down(STR("Damage.Tags.IgnoreKnockdownInvincibility"), FNAME_Add), fallen(STR("Damage.Tags.IgnorePitInvincibility"), FNAME_Add);
+    uint8_t out = Hurt::Struck;
+    const RawArray* tags = tagsIn(damage, type);
+    if (!tags) return 0;
+    for (int32 i = 0; tags->data && i < std::min(tags->num, kMost); ++i) {
+        const FName& n = reinterpret_cast<const FName*>(tags->data)[i];
+        if (n == crush || n == pit || n == tick || n == fire) return 0;
+        if (n == down) out |= Hurt::EvenDown;
+        if (n == fallen) out |= Hurt::EvenFallen;
+    }
+    return out;
+}
+
+bool strike(UObject* player, UObject* by, const Hurt& hurt, Vec3 from, bool& landed) {
+    static const FName down(STR("Damage.Tags.IgnoreKnockdownInvincibility"), FNAME_Add), fallen(STR("Damage.Tags.IgnorePitInvincibility"), FNAME_Add), blockable(STR("Damage.Tags.Blockable"), FNAME_Add);
+    Call c(player, STR("TryApplyDamage"));
+    FProperty* p = c.function() ? c.function()->FindProperty(FName(STR("DamageToApply"), FNAME_Find)) : nullptr;
+    if (!p || p->GetClass().GetName() != STR("StructProperty")) return false;
+    auto* damage = static_cast<uint8_t*>(c.find(STR("DamageToApply"), static_cast<size_t>(p->GetSize())));
+    // The game copies the tags from here; they stay ours. The effects follow separately, if the blow lands.
+    FName names[3]; int32 n = 0;
+    if (hurt.flags & Hurt::Blockable) names[n++] = blockable;
+    if (hurt.flags & Hurt::EvenDown) names[n++] = down;
+    if (hurt.flags & Hurt::EvenFallen) names[n++] = fallen;
+    bool amount = false, tags = false;
+    for (FProperty* q : TFieldRange<FProperty>(static_cast<FStructProperty*>(p)->GetStruct(), EFieldIterationFlags::None)) {
+        auto* at = damage + q->GetOffset_Internal();
+        if (q->GetName() == STR("DamageAmount") && q->GetSize() == 4) { *reinterpret_cast<float*>(at) = hurt.amount; amount = true; }
+        if (q->GetName() == STR("DamageTags") && q->GetSize() == 32) { if (n) *reinterpret_cast<RawArray*>(at) = {reinterpret_cast<const uint8_t*>(names), n, n}; tags = true; }
+        if (q->GetSize() == 80) reinterpret_cast<RawMap*>(at)->firstFree = -1; // an empty map
+    }
+    if (!amount || !tags) return false;
+    c.set(STR("Applier"), by).set(STR("HitLocation"), from).set(STR("HitLocationIsValid"), (hurt.flags & Hurt::Blockable) != 0);
+    if (!c.run()) return false;
+    landed = c.get<bool>(STR("ReturnValue"));
+    if (FProperty* out = c.function()->FindProperty(FName(STR("AppliedDamage"), FNAME_Find))) out->DestroyValue(c.find(STR("AppliedDamage"), static_cast<size_t>(out->GetSize())));
+    return true;
+}
 
 std::vector<Effect> effectsIn(const uint8_t* damage, UStruct* type) {
     std::vector<Effect> out;

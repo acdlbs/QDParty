@@ -137,6 +137,32 @@ std::string tryOut(const std::string& all, AActor* me, Vec3 at) {
         body->ProcessEvent(apply, b.data());
         return "hit a teammate's body with " + plain(make->GetName());
     }
+    if (what == "armour") {
+        Call c(me, STR("Get Defense Damage Mult"));
+        return c.run() ? "own armour lets through " + std::to_string(c.get<float>(STR("ReturnValue"))) : "no armour";
+    }
+    if (what == "weaken") return Call(me, STR("ApplyWeakenEffect")).run() ? "weakened" : "could not weaken";
+    if (what == "parry") { // a shield held up for good, towards the nearest enemy
+        auto** held = me->GetValuePtrByPropertyNameInChain<UObject*>(STR("CurrentInHandWeapon"));
+        if (!held) return "nothing to hold";
+        if (!*held || !has(*held, "ParryShield")) {
+            UObject* cls = loadAsset(STR("/Game/Items/Weapons/ParryShield/ParryShield_WeaponScript.ParryShield_WeaponScript_C"));
+            const Transform t = placed({}, {});
+            Call add(me, STR("AddComponentByClass"));
+            add.set(STR("Class"), cls).set(STR("RelativeTransform"), t);
+            UObject* a = cls && add.run() ? add.get<UObject*>(STR("ReturnValue")) : nullptr;
+            if (!a) return "no shield";
+            setObject(a, STR("PlayerRef"), me);
+            *held = a;
+        }
+        if (auto* on = (*held)->GetValuePtrByPropertyNameInChain<bool>(STR("Parry Active"))) *on = true;
+        if (auto* much = (*held)->GetValuePtrByPropertyNameInChain<float>(STR("Parry Power"))) *much = arg.empty() ? 1.f : std::stof(arg);
+        if (UObject* e = closest(STR("EnemyBase_C"), at, [](UObject* x) { return !flag(x, STR("bDead")); })) {
+            const Vec3 to = placeOf(e) - at;
+            Call(objectProperty(me, STR("Controller")), STR("SetControlRotation")).set(STR("NewRotation"), Vec3{0, std::atan2(to.y, to.x) * 57.29578f, 0}).run();
+        }
+        return "shield up" + tail;
+    }
     if (what == "item" || what == "chest") { // the nearest one still there
         UObject* o = what == "item" ? closest(STR("ItemPickup_Base_C"), at, [](UObject* x) { return toVec(static_cast<AActor*>(x)->K2_GetActorLocation()).length() > 1 && !plain(x->GetName()).ends_with("_C") && plain(x->GetName()).find("_C_214") == std::string::npos && !flag(x, STR("IsADrop")) && !flag(x, STR("TransientPickup")) && !flag(x, STR("Acquired")) && !plain(x->GetName()).empty(); })
                                     : closest(STR("Chest_C"), at, [](UObject* x) { Call s(x, STR("GetSavableActorDataAtIndex")); return s.run() && !s.get<bool>(STR("ValueAsBool")); });

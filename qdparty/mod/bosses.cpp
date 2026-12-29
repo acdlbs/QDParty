@@ -371,7 +371,30 @@ void Rules::start(bool host) {
             UObject* enemy = enemyBehind(by, part);
             // Shots and hazards hurt a teammate in the teammate's own game, by what they saw. Everything an enemy
             // does with its own body is decided by the host.
-            if (r->hosting) { if (self != me && by->IsA(actorClass()) && (isShot(by) || Hazards::covers(by->GetClassPrivate()))) { ++r->hitsLeftToPlayers; frame.Code() = nothing; } }
+            if (r->hosting) { if (self != me && by->IsA(actorClass()) && (isShot(by) || Hazards::covers(by->GetClassPrivate()))) { ++r->hitsLeftToPlayers; frame.Code() = nothing; }
+                else if (self != me && r->onStrike) { // as strong as it was struck, before the armour of whoever plays in this game
+                    auto at = [&](const TCHAR* n, const TCHAR* type) -> const uint8_t* {
+                        FProperty* p = f->FindProperty(FName(n, FNAME_Find));
+                        if (!p || p->GetClass().GetName() != type) return nullptr;
+                        for (auto* out = frame.OutParms(); out; out = out->NextOutParm) if (out->Property == p) return out->PropAddr;
+                        return frame.Locals() ? frame.Locals() + p->GetOffset_Internal() : nullptr;
+                    };
+                    const auto* damage = at(STR("DamageToApply"), STR("StructProperty"));
+                    const auto* who = at(STR("Applier"), STR("ObjectProperty"));
+                    const auto* from = at(STR("HitLocation"), STR("StructProperty"));
+                    const auto* valid = at(STR("HitLocationIsValid"), STR("BoolProperty"));
+                    UObject* applier = who ? *reinterpret_cast<UObject* const*>(who) : nullptr;
+                    if (!damage || !applier || !from || !valid) return;
+                    auto* striker = static_cast<AActor*>(enemyBehind(applier, part));
+                    UStruct* type = static_cast<FStructProperty*>(f->FindProperty(FName(STR("DamageToApply"), FNAME_Find)))->GetStruct();
+                    uint8_t flags = flagsIn(damage, type);
+                    float amount = amountIn(damage, type);
+                    if (!striker || !flags || !(amount > 0)) return; // the body's lost health tells of it
+                    if (const auto* sick = striker->GetValuePtrByPropertyNameInChain<float>(STR("DiseaseDamageDebuff"))) amount *= std::clamp(1 - *sick, 0.f, 1.f);
+                    Vec3 off;
+                    if (*valid) { flags |= Hurt::Blockable; off = *reinterpret_cast<const Vec3*>(from) - toVec(striker->K2_GetActorLocation()); }
+                    if (amount > 0) r->onStrike(self, applier, std::min(amount, 100'000.f), flags, off);
+                } }
             else if (self == me && enemy && !part && r->followsHost && r->followsHost(enemy)) { ++r->hitsLeftToHost; frame.Code() = nothing; }
             return;
         }

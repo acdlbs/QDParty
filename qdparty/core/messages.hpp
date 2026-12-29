@@ -137,17 +137,21 @@ struct Hurt {
     uint32_t enemy = 0;  // whose blow it was, if known
     float distance = 0;  // from that enemy to where the host had the player
     Vec3 at = {};        // where that was
+    // An enemy's own blow comes as it was struck: armour, a parry and rings are for the game of the player it hits.
+    enum Flag : uint8_t { Struck = 1, Blockable = 2, EvenDown = 4, EvenFallen = 8 };
+    uint8_t flags = 0;
+    Vec3 from = {};      // where the blow came from, seen from the enemy
     // The host saw the player where they were a moment ago. Who has got away since, on their own screen, was not hit:
     // the game knows no other way to dodge than being somewhere else.
     bool dodged(Vec3 me, Vec3 enemyHere) const {
         return enemy && (me - at).length() > std::max(200.f, distance * 0.35f) && (me - enemyHere).length() > distance - 50;
     }
-    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::Hurt)); w.num(amount); writeEffects(w, effects); w.num(sent); w.num(enemy); w.num(distance); w.vec(at); return w.out; }
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::Hurt)); w.num(amount); writeEffects(w, effects); w.num(sent); w.num(enemy); w.num(distance); w.vec(at); w.num(flags); w.vec(from); return w.out; }
     static std::optional<Hurt> decode(Reader& r) {
         Hurt h; h.amount = r.num<float>();
         const bool fine = readEffects(r, h.effects);
-        h.sent = r.num<double>(); h.enemy = r.num<uint32_t>(); h.distance = r.num<float>(); h.at = r.vec();
-        if (!fine || !r.done() || !sane(h.at) || !std::isfinite(h.sent) || !(h.distance >= 0) || !(h.amount >= 0) || h.amount > 100'000 || (h.amount == 0 && h.effects.empty())) return std::nullopt;
+        h.sent = r.num<double>(); h.enemy = r.num<uint32_t>(); h.distance = r.num<float>(); h.at = r.vec(); h.flags = r.num<uint8_t>(); h.from = r.vec();
+        if (!fine || !r.done() || h.flags > 15 || !sane(h.from) || !sane(h.at) || !std::isfinite(h.sent) || !(h.distance >= 0) || !(h.amount >= 0) || h.amount > 100'000 || (h.amount == 0 && h.effects.empty())) return std::nullopt;
         return h;
     }
 };
@@ -176,8 +180,9 @@ struct EnemyHit {
     uint32_t id = 0;
     float amount = 0, stagger = 0; // stagger: how much closer it is to losing its balance
     float special = 0;             // the part done with the one weapon that changes how the last fight goes
-    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::EnemyHit)); w.num(id); w.num(amount); w.num(stagger); w.num(special); return w.out; }
-    static std::optional<EnemyHit> decode(Reader& r) { EnemyHit h; h.id = r.num<uint32_t>(); h.amount = r.num<float>(); h.stagger = r.num<float>(); h.special = r.num<float>(); if (!r.done() || !(h.special >= 0) || h.special > 100'000 || !(h.amount > 0) || h.amount > 100'000 || !(h.stagger >= 0) || h.stagger > 100'000) return std::nullopt; return h; }
+    float legs = 0, horn = 0;      // the part done to what can be broken off or made to give way
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::EnemyHit)); w.num(id); w.num(amount); w.num(stagger); w.num(special); w.num(legs); w.num(horn); return w.out; }
+    static std::optional<EnemyHit> decode(Reader& r) { EnemyHit h; h.id = r.num<uint32_t>(); h.amount = r.num<float>(); h.stagger = r.num<float>(); h.special = r.num<float>(); h.legs = r.num<float>(); h.horn = r.num<float>(); for (float v : {h.amount, h.stagger, h.special, h.legs, h.horn}) if (!(v >= 0) || v > 100'000) return std::nullopt; if (!r.done() || !(h.amount + h.stagger > 0)) return std::nullopt; return h; }
 };
 
 // Host to everyone: an enemy began an animation (an attack, a stagger), or stopped one (empty name).
@@ -330,8 +335,9 @@ struct Stage {
     uint32_t id = 0;
     int32_t state = 0, part = 0;
     bool special = false; // beaten far enough with the one weapon that leads to the other ending
-    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::Stage)); w.num(id); w.num(state); w.num(part); w.num(static_cast<uint8_t>(special)); return w.out; }
-    static std::optional<Stage> decode(Reader& r) { Stage s; s.id = r.num<uint32_t>(); s.state = r.num<int32_t>(); s.part = r.num<int32_t>(); s.special = r.num<uint8_t>() != 0; if (!r.done() || s.state < 0 || s.state > 20 || s.part < 0 || s.part > 20) return std::nullopt; return s; }
+    bool horn = false;    // broken off
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::Stage)); w.num(id); w.num(state); w.num(part); w.num(static_cast<uint8_t>((special ? 1 : 0) + (horn ? 2 : 0))); return w.out; }
+    static std::optional<Stage> decode(Reader& r) { Stage s; s.id = r.num<uint32_t>(); s.state = r.num<int32_t>(); s.part = r.num<int32_t>(); const auto f = r.num<uint8_t>(); s.special = f & 1; s.horn = f & 2; if (!r.done() || f > 3 || s.state < 0 || s.state > 20 || s.part < 0 || s.part > 20) return std::nullopt; return s; }
 };
 
 // A player began a cutscene that belongs to the story: everyone sees it. The ones after a boss begin by themselves.

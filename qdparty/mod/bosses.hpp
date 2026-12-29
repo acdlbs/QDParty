@@ -50,6 +50,7 @@ public:
     std::function<void(RC::Unreal::UObject* spawner, Wake::Kind kind)> onWake; // this player set off a trap or a boss
     std::function<void(Scene::Kind)> onScene;                     // a cutscene of the story began here
     std::function<void(RC::Unreal::UObject* body, const std::vector<Effect>&, RC::Unreal::UObject* by)> onEffects; // host: a hit on a teammate's body
+    std::function<void(RC::Unreal::UObject* body, RC::Unreal::UObject* by, float amount, uint8_t flags, Vec3 from)> onStrike; // host: an enemy strikes at it
     bool passingOn = false;                                       // set while doing what another game began
     bool show(Scene::Kind kind);                                  // begins such a cutscene
     bool restAsked = false;                                       // the game wanted every enemy back

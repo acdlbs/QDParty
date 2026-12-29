@@ -184,7 +184,7 @@ class QDParty final : public CppUserModBase {
     float hurtSent = 0, hurtTaken = 0;
     struct Blow { qdp::Hurt hurt; double heard; };
     std::vector<Blow> blows; // joined: the host's enemies' hits, each waiting for its moment on this screen
-    int dodged = 0;
+    int dodged = 0, blocked = 0;
     double stallAt = 0;
     double spent = 0, longest = 0, longestFrame = 0, lastTick = 0, countedFrom = 0;
     int frames = 0;
@@ -237,6 +237,7 @@ public:
             if (me) session.send(qdp::Scene{me->level, kind}.encode(), true);
         };
         rules.onEffects = [this](RC::Unreal::UObject* body, const std::vector<qdp::Effect>& e, RC::Unreal::UObject* by) { targeting.affect(body, e, by); };
+        rules.onStrike = [this](RC::Unreal::UObject* body, RC::Unreal::UObject* by, float amount, uint8_t flags, qdp::Vec3 from) { targeting.strike(body, by, amount, flags, from); };
         rules.stillFought = [this](qdp::Vec3 boss) {
             const double now = seconds();
             for (auto& t : team) if (qdp::Interpolator::Sample s; now - t.heard < 5 && !t.down && t.health > 0 && t.motion.sample(t.clock.show(now), s) && (s.pos - boss).length() < 6000) return true;
@@ -611,8 +612,11 @@ private:
                 const auto off = me - *e; me = me + off * (400 / std::max(off.length(), 1.f)); game.moveTo(now, me);
             }
             if (const auto e = enemies.placeOf(b.hurt.enemy); e && b.hurt.dodged(me, *e)) { ++dodged; return true; }
-            if (mortality.rule.safe(now) || !game.hurtLocalPlayer(now, b.hurt)) { if (Settings::testing()) log("test: a blow of " + std::to_string(int(b.hurt.amount)) + " did nothing: " + (mortality.rule.safe(now) ? "just raised or down" : "on the ground or in a scene")); return true; }
-            hurtTaken += b.hurt.amount; lastHealth -= b.hurt.amount;
+            float lost = 0;
+            const auto took = mortality.rule.safe(now) ? qdp::Game::Took::Nothing : game.hurtLocalPlayer(now, b.hurt, enemies.synced(b.hurt.enemy), lost);
+            if (took == qdp::Game::Took::Nothing) { if (Settings::testing()) log("test: a blow of " + std::to_string(int(b.hurt.amount)) + " did nothing: " + (mortality.rule.safe(now) ? "just raised or down" : "on the ground or in a scene")); return true; }
+            hurtTaken += lost; lastHealth -= lost; blocked += took == qdp::Game::Took::Blocked;
+            if (Settings::testing()) log(std::format("test: struck for {:.1f}, flags {}, lost {:.1f}{}", b.hurt.amount, b.hurt.flags, lost, took == qdp::Game::Took::Blocked ? ", blocked" : ""));
             if (Settings::testing() && !b.hurt.effects.empty()) log("test: got " + effectNames(b.hurt.effects));
             return true;
         });
@@ -623,7 +627,7 @@ private:
         const double secs = std::max(0.1, now - trafficAt);
         const auto lost = t.expected - trafficWas.expected, came = t.arrived - trafficWas.arrived;
         auto s = std::format("; connection: {:.0f} KB/s out, {:.0f} in, {:.1f} % lost", (t.out - trafficWas.out) / 1000.0 / secs, (t.in - trafficWas.in) / 1000.0 / secs, lost > came ? 100.0 * (lost - came) / lost : 0.0);
-        if (shown == qdp::Session::State::Joined) s += std::format(", host shown {:.0f} ms late, blows dodged {}", enemies.delay() * 1000, dodged);
+        if (shown == qdp::Session::State::Joined) s += std::format(", host shown {:.0f} ms late, blows dodged {}, blocked {}", enemies.delay() * 1000, dodged, blocked);
         trafficWas = t; trafficAt = now;
         return s;
     }

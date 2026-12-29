@@ -39,6 +39,7 @@ public:
         if (!p || static_cast<size_t>(p->GetSize()) != size) { bad = true; return nullptr; }
         return params.data() + p->GetOffset_Internal();
     }
+    UFunction* function() const { return fn; }
 private:
     UObject* self;
     UFunction* fn;
@@ -62,5 +63,8 @@ std::vector<Effect> effectsOf(UObject* o, const TCHAR* setting);      // of the 
 void addEffects(std::vector<Effect>& to, const std::vector<Effect>& more);
 void tryGoOn(AActor* me); // for tests, every frame
 std::string tryOut(const std::string& what, AActor* me, Vec3 at); // for tests
+float amountIn(const uint8_t* damage, UStruct* type);
+uint8_t flagsIn(const uint8_t* damage, UStruct* type);                // Hurt::Flag; Struck only if armour counts against it
+bool strike(UObject* player, UObject* by, const Hurt& hurt, Vec3 from, bool& hit); // by the game's own function for hits; false if it could not
 void giveEffects(UObject* player, const std::vector<Effect>& effects);
 } // namespace qdp

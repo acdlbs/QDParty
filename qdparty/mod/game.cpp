@@ -74,15 +74,31 @@ AActor* Game::pawn(double now) {
     return static_cast<AActor*>(objectProperty(pc, STR("Pawn")));
 }
 
-bool Game::hurtLocalPlayer(double now, const Hurt& hurt) {
+Game::Took Game::hurtLocalPlayer(double now, const Hurt& hurt, UObject* by, float& lost) {
     AActor* p = pawn(now);
+    lost = 0;
     // As the game does it for its own hits: nothing hurts someone who lies on the ground, fell, or watches a scene.
-    if (!p || flag(p, STR("KnockedDown")) || flag(p, STR("HasPitInvincibility")) || flag(p, STR("IsDead")) || objectProperty(p, STR("CurrentCutsceneManager"))) return false;
+    if (!p || (flag(p, STR("KnockedDown")) && !(hurt.flags & Hurt::EvenDown)) || (flag(p, STR("HasPitInvincibility")) && !(hurt.flags & Hurt::EvenFallen)) || flag(p, STR("IsDead")) || objectProperty(p, STR("CurrentCutsceneManager"))) return Took::Nothing;
+    const auto* h = p->GetValuePtrByPropertyNameInChain<float>(STR("Health"));
+    const float before = h ? *h : 0;
+    bool landed = false;
+    if (hurt.flags & Hurt::Struck && hurt.amount > 0) {
+        // Struck here by the game's own function, so armour, a parry, rings and the sound and shake of a hit are all this player's.
+        // An enemy this game does not have cannot be parried; the game wants somebody to have done it, so it was the player.
+        Hurt own = hurt;
+        if (!by) own.flags &= ~Hurt::Blockable;
+        if (!strike(p, by ? by : p, own, by ? toVec(static_cast<AActor*>(by)->K2_GetActorLocation()) + hurt.from : Vec3{}, landed)) { log(STR("the player could not be struck")); return Took::Nothing; }
+        lost = h ? before - *h : 0;
+        if (!landed) return Took::Blocked;
+        if (!h || *h > 0) giveEffects(p, hurt.effects);
+        return Took::Hurt;
+    }
     if (hurt.amount > 0 && !Call(p, STR("AddAmountTOHealth")).set(STR("Amount"), -hurt.amount).run()) log(STR("the player could not be hurt"));
+    lost = h ? before - *h : 0;
     // That only lowers the number; what the game's own hits do at zero has to follow.
-    if (const auto* h = p->GetValuePtrByPropertyNameInChain<float>(STR("Health")); h && *h <= 0) { Call(p, STR("Kill")).run(); return true; }
+    if (h && *h <= 0) { Call(p, STR("Kill")).run(); return Took::Hurt; }
     giveEffects(p, hurt.effects);
-    return true;
+    return Took::Hurt;
 }
 
 std::string Game::levelName(double now) {
@@ -638,8 +654,9 @@ std::vector<Stage> Enemies::stages() {
         if (const auto* v = e->GetValuePtrByPropertyNameInChain<int32>(STR("CurrentStateIndex"))) n.state = std::clamp(*v, 0, 20);
         if (const auto* v = e->GetValuePtrByPropertyNameInChain<int32>(STR("CurrentSubState"))) n.part = std::clamp(*v, 0, 20);
         if (const auto* v = e->GetValuePtrByPropertyNameInChain<float>(STR("SpecialSwordTriggerHP"))) n.special = *v < 0;
+        n.horn = flag(e, STR("HornBroken"));
         auto& was = told[id];
-        if (was.state == n.state && was.part == n.part && was.special == n.special) continue;
+        if (was.state == n.state && was.part == n.part && was.special == n.special && was.horn == n.horn) continue;
         was = n; out.push_back(n);
     }
     return out;
@@ -905,14 +922,33 @@ void Enemies::follow(double now, uint32_t level, Vec3 me) {
                     }
                     if (part && *part != st->second.part) { t.nextStage = std::max(t.nextStage, now + 1); Call(e, STR("SetCurrentSubState")).set(STR("Phase"), st->second.part).run(); }
                 }
+                if (const auto st = stage.find(it->first); st != stage.end() && st->second.horn && now >= t.nextStage && e->GetFunctionByNameInChain(STR("DoHornBreak")) && !flag(e, STR("HornBroken"))) {
+                    // It also takes the boss's health for that. The host's number has that already.
+                    float* hp = hpOf(e); const float had = hp ? *hp : 0;
+                    Call(e, STR("DoHornBreak")).run();
+                    if (hp) *hp = had;
+                    if (auto* last = e->GetValuePtrByPropertyNameInChain<float>(STR("LastHitStaggerDamage"))) *last = 0;
+                    if (auto* stacks = e->GetValuePtrByPropertyNameInChain<float>(STR("StaggerStacks"))) *stacks = 0;
+                }
                 if (float* hp = hpOf(e)) {
                     float* sword = e->GetValuePtrByPropertyNameInChain<float>(STR("SpecialSwordTriggerHP"));
+                    // Counters of the Whale King's: only the host's may run out.
+                    float* legs = e->GetValuePtrByPropertyNameInChain<float>(STR("CurrentLegHealth"));
+                    float* horn = e->GetValuePtrByPropertyNameInChain<float>(STR("CurrentHornHealth"));
+                    float* last = e->GetValuePtrByPropertyNameInChain<float>(STR("LastHitStaggerDamage"));
+                    if (t.hp >= 0 && *hp >= t.hp - 0.01f && last && *last > 0 && onHit) { // off balance, not hurt: a parry
+                        ++hits;
+                        onHit({it->first, 0, std::clamp(*last, 0.f, 100'000.f)});
+                        *last = 0;
+                        if (auto* stacks = e->GetValuePtrByPropertyNameInChain<float>(STR("StaggerStacks"))) *stacks = 0;
+                    }
+                    if (t.hp < 0 && last) *last = 0; // from before
                     if (t.hp >= 0 && *hp < t.hp - 0.01f) { // this player hurt it
                         if (const float lost = t.hp - std::max(*hp, 0.f); onHit && lost > 0) {
                             // The host's game counts everyone's hits towards a stagger; this one alone would decide differently.
-                            float* last = e->GetValuePtrByPropertyNameInChain<float>(STR("LastHitStaggerDamage"));
                             t.health.hit(++hits, lost);
-                            onHit({it->first, lost, last ? std::clamp(*last, 0.f, 100'000.f) : 0.f, sword && t.sword ? std::clamp(*t.sword - *sword, 0.f, 100'000.f) : 0.f});
+                            onHit({it->first, lost, last ? std::clamp(*last, 0.f, 100'000.f) : 0.f, sword && t.sword ? std::clamp(*t.sword - *sword, 0.f, 100'000.f) : 0.f,
+                                   legs && t.parts ? std::clamp(kParts - *legs, 0.f, kParts) : 0.f, horn && t.parts ? std::clamp(kParts - *horn, 0.f, kParts) : 0.f});
                             if (last) *last = 0;
                             if (auto* stacks = e->GetValuePtrByPropertyNameInChain<float>(STR("StaggerStacks"))) *stacks = 0;
                         }
@@ -924,6 +960,7 @@ void Enemies::follow(double now, uint32_t level, Vec3 me) {
                         if (std::abs(lost) > 0.01f && t.boss) { tellOfHit(e, std::max(lost, 0.f)); hitSteps(e); }
                     }
                     t.hp = *hp;
+                    if (legs && horn) { *legs = *horn = kParts; t.parts = true; }
                     if (sword) { // everyone's hits with it count together, in the host's game
                         const auto st = stage.find(it->first);
                         if (st != stage.end() && st->second.special) *sword = -1; else *sword = std::max(*sword, 1.f);
@@ -1041,9 +1078,11 @@ std::pair<UObject*, float> Enemies::takeHit(const EnemyHit& hit, Vec3 player) {
     Call health(e, STR("Enemy_GetHP"));
     const float max = health.run() ? health.get<float>(STR("Max")) : 0;
     Call(e, STR("Force Aggro")).run();
-    if (!Call(e, STR("DamageHP")).set(STR("ReceivedHPDamage"), hit.amount).run()) return {nullptr, 0.f};
+    if (hit.amount > 0 && !Call(e, STR("DamageHP")).set(STR("ReceivedHPDamage"), hit.amount).run()) return {nullptr, 0.f};
+    if (auto* legs = e->GetValuePtrByPropertyNameInChain<float>(STR("CurrentLegHealth")); legs && hit.legs > 0) *legs -= hit.legs;
+    if (auto* horn = e->GetValuePtrByPropertyNameInChain<float>(STR("CurrentHornHealth")); horn && hit.horn > 0) *horn -= hit.horn;
     if (auto* sword = e->GetValuePtrByPropertyNameInChain<float>(STR("SpecialSwordTriggerHP"))) *sword -= hit.special;
-    tellOfHit(e, hit.amount);
+    if (hit.amount > 0) tellOfHit(e, hit.amount);
     // DamageHP only counts down; the game's own hits then kill. Everyone gets a kill's rewards in their own game.
     if (const float* hp = hpOf(e); hp && *hp <= 0 && !flag(e, STR("bDead"))) Call(e, STR("Kill")).run();
     if (!flag(e, STR("bDead"))) if (auto* stacks = e->GetValuePtrByPropertyNameInChain<float>(STR("StaggerStacks")); stacks && hit.stagger > 0) {
@@ -1053,7 +1092,14 @@ std::pair<UObject*, float> Enemies::takeHit(const EnemyHit& hit, Vec3 player) {
         *stacks += hit.stagger;
         if (limit && *stacks >= *limit) { Call(e, STR("StartStagger")).run(); *stacks = 0; ++staggers; }
     }
-    hitSteps(e);
+    if (hit.amount > 0) hitSteps(e);
+    // As its own function for hits does it after each one.
+    if (!flag(e, STR("bDead"))) {
+        const auto* horn = e->GetValuePtrByPropertyNameInChain<float>(STR("CurrentHornHealth"));
+        const auto* legs = e->GetValuePtrByPropertyNameInChain<float>(STR("CurrentLegHealth"));
+        if (hit.horn > 0 && horn && *horn < 0 && flag(e, STR("CurrentStaggerIsKnockdown")) && !flag(e, STR("HornBroken"))) Call(e, STR("TryHornBreak")).run();
+        if (hit.legs > 0 && legs && *legs < 0 && !flag(e, STR("DoingPhaseAttack")) && !flag(e, STR("SlidingOnBelly"))) Call(e, STR("TryLegStagger")).run();
+    }
     return {e, max > 0 ? hit.amount / max : 0.1f};
 }
 
@@ -1498,13 +1544,23 @@ void Targeting::update(Game& game, double now, const std::array<Player, kMaxPlay
         if (auto* h = body->GetValuePtrByPropertyNameInChain<float>(STR("Health"))) {
             // Only a gauge of the damage done. It must never run out: the game would take the body's death for the
             // host's own and end the host's game.
-            Hurt hurt{given[i] > 0 && *h < given[i] - 0.01f ? given[i] - *h : 0.f, std::exchange(suffered[i], {})};
-            hurt.sent = now;
-            hurt.at = toVec(body->K2_GetActorLocation());
-            bool part = false;
-            if (auto* by = static_cast<AActor*>(enemyBehind(struckBy[i].Get(), part))) { hurt.enemy = choose_.idOf(by); hurt.distance = (toVec(by->K2_GetActorLocation()) - hurt.at).length(); }
-            struckBy[i].Reset();
-            if ((hurt.amount > 0 || !hurt.effects.empty()) && onHurt) onHurt(static_cast<int>(i), hurt);
+            // What it lost says that a blow counted; how strong it was before anybody's armour was noted when it was struck.
+            const float gone = given[i] > 0 && *h < given[i] - 0.01f ? given[i] - *h : 0.f;
+            auto blows = std::exchange(struck[i], {});
+            if (gone > 0 && std::none_of(blows.begin(), blows.end(), [](const Blow& b) { return b.amount > 0; })) {
+                if (blows.empty()) blows.emplace_back();
+                blows.back().amount = gone;
+                blows.back().flags = 0;
+            }
+            for (auto& b : blows) {
+                if (b.amount > 0 ? gone <= 0 : b.effects.empty()) continue; // it did nothing
+                Hurt hurt{b.amount, std::move(b.effects)};
+                hurt.sent = now; hurt.flags = b.flags; hurt.from = b.from;
+                hurt.at = toVec(body->K2_GetActorLocation());
+                bool part = false;
+                if (auto* by = static_cast<AActor*>(enemyBehind(b.by.Get(), part))) { hurt.enemy = choose_.idOf(by); hurt.distance = (toVec(by->K2_GetActorLocation()) - hurt.at).length(); }
+                if (onHurt) onHurt(static_cast<int>(i), hurt);
+            }
             *h = given[i] = kBodyHealth;
         }
         body->K2_SetActorLocationAndRotation(toUnreal(players[i].pos), facing(players[i].yaw), false, hit, true);
@@ -1535,8 +1591,14 @@ void Targeting::hit(UObject* enemy, int player, float share, double now) {
     if (const auto c = choices.find(enemy); c != choices.end()) c->second.threat.hit(player, share, now);
 }
 
-void Targeting::affect(UObject* body, const std::vector<Effect>& effects, UObject* by) {
-    for (size_t i = 1; i < bodies.size(); ++i) if (bodies[i].Get() == body) { addEffects(suffered[i], effects); struckBy[i] = by; }
+void Targeting::strike(UObject* body, UObject* by, float amount, uint8_t flags, Vec3 from) {
+    for (size_t i = 1; i < bodies.size(); ++i) if (bodies[i].Get() == body && struck[i].size() < 16) { struck[i].push_back({FWeakObjectPtr(by), amount, flags, from}); return; }
+}
+void Targeting::affect(UObject* body, const std::vector<Effect>& effects, UObject* by) { // right after the blow, if it was one
+    for (size_t i = 1; i < bodies.size(); ++i) if (bodies[i].Get() == body) {
+        if (struck[i].empty() || struck[i].back().by.Get() != by) { if (struck[i].size() >= 16) return; struck[i].push_back({FWeakObjectPtr(by)}); }
+        addEffects(struck[i].back().effects, effects);
+    }
 }
 
 bool Targeting::fighting(int player) const {
