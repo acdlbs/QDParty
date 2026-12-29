@@ -1,0 +1,10 @@
+# Never commit game or QDCoop binaries, or analysis output derived from them
+*.dll
+*.exe
+*.pak
+*.zip
+*.dmp
+*.gpr
+*.rep/
+decomp/
+out/
