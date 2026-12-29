@@ -1,0 +1,126 @@
+#include "../core/messages.hpp"
+#include "../core/motion.hpp"
+#include "../core/threat.hpp"
+#include "../core/udp.hpp"
+#include <cstdio>
+#include <memory>
+#include <random>
+#include <thread>
+using namespace qdp;
+
+static int fails = 0, checks = 0;
+#define CHECK(c) do { ++checks; if (!(c)) { ++fails; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+// A simulated network with delay, jitter (so reordering), loss and repeats.
+struct Net {
+    struct Packet { double due; Endpoint from, to; Bytes data; };
+    std::vector<Packet> flying; std::mt19937 rng{7}; double now = 0, loss = 0, delay = 0.05, jitter = 0, repeat = 0;
+    double roll() { return std::uniform_real_distribution<>(0, 1)(rng); }
+    struct Port final : Datagrams {
+        Net& n; Endpoint at; Port(Net& n, Endpoint at) : n(n), at(at) {}
+        void send(const Endpoint& to, std::span<const uint8_t> d) override {
+            for (int i = 0; i < (n.roll() < n.repeat ? 2 : 1); ++i)
+                if (n.roll() >= n.loss) n.flying.push_back({n.now + n.delay + n.roll() * n.jitter, at, to, Bytes(d.begin(), d.end())});
+        }
+        bool receive(Endpoint& from, Bytes& d) override {
+            for (size_t i = 0; i < n.flying.size(); ++i) if (n.flying[i].to == at && n.flying[i].due <= n.now) {
+                from = n.flying[i].from; d = std::move(n.flying[i].data); n.flying.erase(n.flying.begin() + static_cast<std::ptrdiff_t>(i)); return true; }
+            return false;
+        }
+    };
+};
+struct Player {
+    Net::Port port; Session s; std::vector<std::pair<int, Bytes>> got; std::vector<int> left; std::mt19937_64 rng;
+    Player(Net& n, uint32_t ip) : port(n, {ip, 27800}), s(port), rng(ip) {
+        s.random = [this] { return rng(); };
+        s.onMessage = [this](int f, std::span<const uint8_t> d) { got.push_back({f, Bytes(d.begin(), d.end())}); };
+        s.onLeave = [this](int p) { left.push_back(p); };
+    }
+};
+static void run(Net& n, std::initializer_list<Player*> ps, double secs) { for (double e = n.now + secs; n.now < e;) { n.now += 1 / 60.; for (auto* p : ps) p->s.update(n.now); } }
+static Session::Config cfg(const char* name, const char* key = "KEY123", const char* build = "13598") { return {name, key, build, 10.0}; }
+static Bytes msg(uint32_t v) { Writer w; w.num(v); return w.out; }
+static uint32_t val(const Bytes& b) { Reader r(b); return r.num<uint32_t>(); }
+
+int main() {
+    { // join, names, relay between two joined players, directed messages
+        Net n; Player h(n, 1), a(n, 2), b(n, 3);
+        h.s.host(cfg("Host")); a.s.join(cfg("Ann"), {1, 27800}, 0); b.s.join(cfg("Bob"), {1, 27800}, 0); run(n, {&h, &a, &b}, 2);
+        CHECK(a.s.state() == Session::State::Joined && b.s.state() == Session::State::Joined);
+        CHECK(h.s.players().size() == 3 && a.s.players().size() == 3 && b.s.players().size() == 3 && a.s.self() != b.s.self());
+        a.s.send(msg(5), true); a.s.send(msg(6), true, b.s.self()); a.s.send(msg(7), true, 0); run(n, {&h, &a, &b}, 1);
+        CHECK(h.got.size() == 2 && val(h.got[0].second) == 5 && val(h.got[1].second) == 7 && h.got[0].first == a.s.self());
+        CHECK(b.got.size() == 2 && val(b.got[1].second) == 6 && b.got[0].first == a.s.self() && a.got.empty());
+        CHECK(std::abs(h.s.ping(a.s.self()) - 0.1) < 0.05);
+        b.s.leave(); run(n, {&h, &a, &b}, 1);
+        CHECK(h.left.size() == 1 && a.left.size() == 1 && a.s.players().size() == 2);
+        h.s.leave(); run(n, {&h, &a}, 1); CHECK(a.s.state() == Session::State::Failed);
+    }
+    { // heavy loss, reordering, repeats: reliable is complete and in order; unreliable never goes backwards
+        Net n; n.loss = 0.3; n.jitter = 0.1; n.repeat = 0.1; Player h(n, 1), a(n, 2);
+        h.s.host(cfg("Host")); a.s.join(cfg("Ann"), {1, 27800}, 0); run(n, {&h, &a}, 5); CHECK(a.s.state() == Session::State::Joined);
+        for (uint32_t i = 0; i < 300; ++i) { h.s.send(msg(i), true); h.s.send(msg(100000 + i), false); run(n, {&h, &a}, 1 / 30.); }
+        run(n, {&h, &a}, 30);
+        uint32_t rel = 0, un = 0, lastUn = 0; bool order = true;
+        for (auto& [f, d] : a.got) { const auto v = val(d); if (v < 100000) order &= v == rel++; else { order &= v > lastUn; lastUn = v; ++un; } }
+        CHECK(rel == 300); CHECK(order); CHECK(un > 100 && un < 300);
+    }
+    { // refusals and strangers
+        Net n; Player h(n, 1), a(n, 2), b(n, 3), c(n, 4), d(n, 5), e(n, 6);
+        h.s.host(cfg("Host"));
+        a.s.join(cfg("x", "WRONG"), {1, 27800}, 0); run(n, {&h, &a}, 13); CHECK(a.s.state() == Session::State::Failed && h.s.players().size() == 1);
+        a.s.join(cfg("x", "KEY123", "13571"), {1, 27800}, n.now); run(n, {&h, &a}, 1); CHECK(a.s.state() == Session::State::Failed && a.s.error().find("game") != std::string::npos);
+        for (auto* p : {&b, &c, &d}) p->s.join(cfg("p"), {1, 27800}, n.now);
+        run(n, {&h, &b, &c, &d}, 1); e.s.join(cfg("late"), {1, 27800}, n.now); run(n, {&h, &b, &c, &d, &e}, 1);
+        CHECK(h.s.players().size() == 4 && e.s.error().find("full") != std::string::npos);
+        std::mt19937 rng(3); const auto before = h.got.size(); // random bytes, also behind a valid start
+        for (int i = 0; i < 20000; ++i) { Bytes j(rng() % 80); for (auto& x : j) x = static_cast<uint8_t>(rng()); if (i % 2 && j.size() > 5) { const uint8_t m[] = {'Q','D','P','1'}; std::copy(m, m + 4, j.begin()); j[4] = static_cast<uint8_t>(1 + rng() % 9); }
+            e.port.send({1, 27800}, j); if (i % 100 == 0) run(n, {&h, &b, &c, &d}, 0.05); }
+        run(n, {&h, &b, &c, &d}, 1); CHECK(h.s.players().size() == 4 && h.got.size() == before);
+        run(n, {&h, &b, &c}, 12); CHECK(h.s.players().size() == 3); // d vanished without a word
+    }
+    { // messages: round trip, truncation, bad numbers, classes a peer may name
+        PlayerState s; s.level = 9; s.pos = {1, 2, 3}; s.yaw = 90; s.health = 50; auto b = s.encode();
+        Reader r(b); CHECK(r.num<uint8_t>() == 1); auto t = PlayerState::decode(r); CHECK(t && t->pos.y == 2 && t->yaw == 90 && t->health == 50);
+        for (size_t i = 1; i < b.size(); ++i) { Reader q(std::span(b).first(i)); q.num<uint8_t>(); CHECK(!PlayerState::decode(q)); }
+        s.pos.x = NAN; b = s.encode(); Reader r2(b); r2.num<uint8_t>(); CHECK(!PlayerState::decode(r2));
+        CHECK(ProjectileSpawn::allowedClass("/Game/Enemies/Queen/Queen_Orb_Projectile.Queen_Orb_Projectile_C"));
+        CHECK(!ProjectileSpawn::allowedClass("/Script/Engine.Actor")); CHECK(!ProjectileSpawn::allowedClass("/Game/Enemies/../UI/Menu.Menu_C"));
+    }
+    { // teammate movement
+        Interpolator i; for (int k = 0; k <= 20; ++k) i.push({k * 0.05, {k * 10.f, 0, 0}, {200, 0, 0}, k % 2 ? -179.f : 179.f});
+        Interpolator::Sample o; CHECK(i.sample(0.625, o) && std::abs(o.pos.x - 105) < 0.5f && std::abs(o.yaw) > 178.9f);
+        CHECK(i.sample(9, o) && o.pos.x <= 241); // stops soon after the last state instead of flying on
+        i.push({10, {90000, 0, 0}, {}, 0}); CHECK(i.sample(10, o) && o.pos.x == 90000);
+    }
+    { // a homing shot: corrected 10 times a second it stays close; uncorrected (what QDCoop does) it does not
+        Vec3 pos{0, 0, 0}, vel{800, 0, 0}, target{3000, 2500, 0}; const float dt = 1 / 60.f; const double oneWay = 0.06;
+        ProjectileTrack fixed(pos, vel, oneWay), blind(pos, vel, oneWay); float worstFixed = 0, worstBlind = 0; std::deque<std::pair<Vec3, Vec3>> history;
+        for (int f = 0; f < 200; ++f) {
+            const Vec3 to = target - pos; const Vec3 want = to * (800.f / to.length()); vel = vel + (want - vel) * (2.f * dt); pos = pos + vel * dt; history.push_back({pos, vel});
+            if (f % 6 == 0 && f >= 4) { auto [p, v] = history[history.size() - 5]; fixed.correct(p, v, oneWay); }
+            worstFixed = std::max(worstFixed, (fixed.step(dt) - pos).length()); worstBlind = std::max(worstBlind, (blind.step(dt) - pos).length());
+        }
+        std::printf("homing shot, furthest from the host's: corrected %.0f cm, uncorrected %.0f cm\n", worstFixed, worstBlind);
+        CHECK(worstFixed < 100); CHECK(worstBlind > 500);
+    }
+    { // enemy targeting
+        using C = std::array<Candidate, 4>; Threat t;
+        CHECK(t.pick(C{}, 0) == -1); CHECK(t.pick(C{{{true, 2000}, {true, 500}}}, 1) == 1); // the nearer one, not the host
+        CHECK(t.pick(C{{{true, 480}, {true, 500}}}, 5) == 1);                              // no flicker over 20 cm
+        t.hit(0, 0.2f, 6); CHECK(t.pick(C{{{true, 900}, {true, 500}}}, 6) == 0);           // the one who hurt it
+        CHECK(t.pick(C{{{false, 900}, {true, 500}}}, 6.1) == 1);                           // a downed target is left at once
+        t.hit(0, 0.2f, 10); CHECK(t.pick(C{{{true, 3000}, {true, 300}}}, 60) == 1);        // old damage fades
+    }
+    { // the real socket on this PC
+        CHECK(parseEndpoint("192.168.1.20", 27800)->port == 27800); CHECK(parseEndpoint("10.0.0.1:99", 1)->port == 99);
+        for (auto* bad : {"", "abc", "1.2.3", "1.2.3.4:", "1.2.3.4:70000", "1.2.3.4:5x"}) CHECK(!parseEndpoint(bad, 1));
+        UdpSocket hs, as; CHECK(hs.open(0, true) && as.open(0, true)); Session h(hs), a(as); h.random = a.random = secureRandom; int got = 0;
+        h.onMessage = [&](int, std::span<const uint8_t> d) { got += d.size() == 4; };
+        h.host(cfg("Host")); a.join(cfg("Ann"), {0x7F000001, hs.port()}, 0); bool sent = false;
+        for (int i = 0; i < 200 && !got; ++i) { h.update(i * 0.01); a.update(i * 0.01); if (a.state() == Session::State::Joined && !sent) { a.send(msg(1), true); sent = true; } std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
+        CHECK(got == 1);
+    }
+    std::printf("%d checks, %d failed\n", checks, fails);
+    return fails != 0;
+}

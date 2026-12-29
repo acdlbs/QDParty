@@ -1,0 +1,56 @@
+# QDParty
+
+Our own co-op mod for Queen's Domain: a UE4SS 4.0.0 C++ mod, written from scratch. QDCoop served as a reference
+for *what* a co-op mod for this game has to do (its README, and the behavior notes in
+[`docs/RE_NOTES.md`](../docs/RE_NOTES.md)). None of its code or files are used here.
+
+## Status: 0.1.0, an early base, not yet playable co-op
+
+| | |
+|---|---|
+| Host and join by address and key, up to 4 players | works: tested with two copies of the game on one PC |
+| Teammates appear as a knight and move | position confirmed from both games' logs; no animation yet |
+| Packet loss, reordering, junk packets, wrong key, full session, different game version | covered by the core tests |
+| Projectile correction, enemy target choice | written and tested in the core, **not connected to the game yet** |
+| Enemies, damage, loot, doors, saves, bosses, menus | not started |
+
+Not tested: two real PCs, a real internet connection, more than two copies of the game.
+
+## Try it
+
+Do not run it together with QDCoop: QDParty switches itself off if QDCoop is loaded.
+
+1. Build it, and copy `build/main.dll` to `ue4ss/Mods/QDParty/dlls/main.dll`. Add an empty `enabled.txt` in `QDParty`.
+2. Copy `qdparty.example.ini` to `QDParty/qdparty.ini`. To join, fill in the host's `Address` and `Key`.
+3. In a level: **Ctrl+F5** hosts, **Ctrl+F6** joins, **Ctrl+F7** leaves. The host's key is in the UE4SS console and
+   in `qdparty.log`.
+
+The host needs UDP port 27800 reachable. Traffic is not encrypted, so play with friends, not strangers.
+
+## Build
+
+Visual Studio 2022 with C++, and Python 3.
+
+- `test.bat` builds and runs the core tests. No game needed.
+- `build.bat` builds the mod. It links against your installed `UE4SS.dll`, so UE4SS itself (and Rust) need not be
+  built. `QDP_DEPS` must hold `RE-UE4SS` (tag v4.0.0, with the `deps/first/Unreal` submodule, which needs a GitHub
+  account linked to Epic Games) and `probe/` with: fmt 11.2.0, imgui v1.92.1, ImGuiColorTextEdit v1.2.0 (UE4SS-RE),
+  IconFontCppHeaders, glaze v6.4.0, zydis v4.1.1 with submodules, and PolyHook_2_0 at the commit UE4SS names.
+
+## Layout
+
+- `core/`: networking, messages, smoothing, targeting. Knows nothing about the game, so it can be tested alone.
+- `mod/game.*`: everything that touches the game. `mod/main.cpp`: settings, keys, and the per-frame step.
+
+For tests, `QDPARTY_INI` points a copy of the game at its own settings, which may add `AutoStart=host|join`,
+`TestLevel=<map>` and `TestStep=<cm>`.
+
+## Roadmap
+
+1. **Teammates worth looking at**: walking and attack animation, the weapon in hand, name tags.
+2. **Enemies on the host's word**: the same enemies in every game, with place, health, attacks and death.
+3. **Enemies fight everyone**: a body the host's enemies can target, with `core/threat.hpp` choosing.
+4. **Projectiles**: aimed at the enemy's own target and corrected in flight (`ProjectileTrack`).
+5. Damage both ways, down and revive, checkpoints.
+6. Doors, lifts, pickups, shared loot; co-op saves kept apart from solo saves.
+7. Bosses, cutscenes, conversations; a menu; Steam invites.

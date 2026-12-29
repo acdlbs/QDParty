@@ -1,0 +1,202 @@
+// QDParty: co-op for Queen's Domain, as a UE4SS C++ mod.
+#include "game.hpp"
+#include "../core/messages.hpp"
+#include "../core/motion.hpp"
+#include "../core/udp.hpp"
+#include <DynamicOutput/DynamicOutput.hpp>
+#include <Mod/CppUserModBase.hpp>
+#include <Unreal/Hooks/Hooks.hpp>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+
+using namespace RC;
+using namespace RC::Unreal;
+
+namespace {
+StringType wide(const std::string& s) { return StringType(s.begin(), s.end()); }
+
+struct Settings {
+    std::string name = "Player", address, key, autoStart, testLevel;
+    float testStep = 0;
+    uint16_t port = 27800;
+
+    static std::filesystem::path file() {
+        // For testing with two copies of the game on one PC: each can be given its own settings.
+        wchar_t other[1024]{};
+        if (const auto n = GetEnvironmentVariableW(L"QDPARTY_INI", other, 1024); n > 0 && n < 1024) return other;
+        HMODULE self{};
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&file), &self);
+        wchar_t path[1024]{};
+        GetModuleFileNameW(self, path, 1023);
+        return std::filesystem::path(path).parent_path().parent_path() / "qdparty.ini"; // Mods/QDParty/dlls/main.dll
+    }
+    static Settings load() {
+        Settings s;
+        std::ifstream in(file());
+        for (std::string line; std::getline(in, line);) {
+            const auto eq = line.find('=');
+            if (eq == std::string::npos || line[0] == ';') continue;
+            auto trim = [](std::string v) { const auto a = v.find_first_not_of(" \t\r"), b = v.find_last_not_of(" \t\r"); return a == std::string::npos ? std::string{} : v.substr(a, b - a + 1); };
+            const auto k = trim(line.substr(0, eq)), v = trim(line.substr(eq + 1));
+            if (k == "Name" && !v.empty()) s.name = v;
+            if (k == "Address") s.address = v;
+            if (k == "Key") s.key = v;
+            if (k == "AutoStart") s.autoStart = v; // host or join: for tests
+            if (k == "TestLevel") s.testLevel = v;
+            if (k == "TestStep") s.testStep = static_cast<float>(std::atof(v.c_str()));
+            if (k == "Port") { const int p = std::atoi(v.c_str()); if (p > 0 && p < 65536) s.port = static_cast<uint16_t>(p); }
+        }
+        return s;
+    }
+};
+
+// To UE4SS's log, and to qdparty.log beside the settings.
+void log(const std::string& s) {
+    Output::send<LogLevel::Default>(STR("[QDParty] {}\n"), wide(s));
+    static std::ofstream out(Settings::file().replace_extension(".log"), std::ios::trunc);
+    out << s << std::endl;
+}
+
+std::string newKey() {
+    static constexpr char letters[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32: no I, O, 0 or 1
+    std::string k; auto r = qdp::secureRandom();
+    for (int i = 0; i < 8; ++i, r >>= 5) k += letters[r & 31];
+    return k;
+}
+} // namespace
+
+class QDParty final : public CppUserModBase {
+    enum Command { None, Host, Join, Leave };
+    struct Teammate { qdp::Interpolator motion; qdp::TeammateBody body; uint32_t level = 0; double heard = -1e9; };
+
+    std::atomic<int> command{None}; // keys arrive on UE4SS's thread, everything else runs on the game's
+    qdp::UdpSocket socket;
+    qdp::Session session{socket};
+    qdp::Game game;
+    std::array<Teammate, qdp::kMaxPlayers> team;
+    qdp::Session::State shown = qdp::Session::State::Idle;
+    double nextState = 0, nextReport = 0;
+    std::string autoStart;
+    double testStepAt = 0;
+    bool broken = false;
+
+    static double seconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+public:
+    QDParty() {
+        ModName = STR("QDParty");
+        ModVersion = STR("0.1.0");
+        ModDescription = STR("Co-op for Queen's Domain");
+        const Input::Handler::ModifierKeyArray ctrl{Input::ModifierKey::CONTROL};
+        register_keydown_event(Input::Key::F5, ctrl, [this] { command = Host; });
+        register_keydown_event(Input::Key::F6, ctrl, [this] { command = Join; });
+        register_keydown_event(Input::Key::F7, ctrl, [this] { command = Leave; });
+        session.random = qdp::secureRandom;
+        session.onJoin = [](int p, const std::string& n) { log(n + " is player " + std::to_string(p + 1)); };
+        session.onLeave = [this](int p) { log("player " + std::to_string(p + 1) + " left"); forget(p); };
+        session.onMessage = [this](int from, std::span<const uint8_t> d) { receive(from, d); };
+    }
+
+    auto on_unreal_init() -> void override {
+        if (GetModuleHandleW(L"QDCoop.dll")) { log("QDCoop is running too. The two can not be used together: QDParty stays off."); return; }
+        Hook::FCallbackOptions o;
+        o.OwnerModName = STR("QDParty");
+        o.HookName = STR("Tick");
+        Hook::RegisterEngineTickPostCallback([this](auto&, UEngine*, float, bool) { tick(); }, o);
+        autoStart = Settings::load().autoStart;
+        log("ready (game " + qdp::Game::build() + "). Ctrl+F5 host, Ctrl+F6 join, Ctrl+F7 leave.");
+    }
+
+private:
+    void forget(int p) { auto& t = team[static_cast<size_t>(p)]; t.body.remove(); t.motion.clear(); t.heard = -1e9; }
+
+    void tick() {
+        if (broken) return;
+        try { step(seconds()); }
+        catch (const std::exception& e) { broken = true; log(std::string("stopped after an error: ") + e.what()); }
+    }
+
+    void step(double now) {
+        if (!autoStart.empty() && game.localPlayer(now)) {
+            command = autoStart == "host" ? Host : autoStart == "join" ? Join : None;
+            autoStart.clear();
+            if (const auto level = Settings::load().testLevel; !level.empty()) game.openLevel(now, level);
+        }
+        if (const int c = command.exchange(None)) run(c, now);
+        session.update(now);
+        using S = qdp::Session::State;
+        if (session.state() != shown) {
+            shown = session.state();
+            if (shown == S::Joined) log("joined the host");
+            if (shown == S::Failed) log(session.error());
+            if (shown == S::Failed || shown == S::Idle) for (int i = 0; i < qdp::kMaxPlayers; ++i) forget(i);
+        }
+        if (shown != S::Hosting && shown != S::Joined) return;
+        const auto me = game.localPlayer(now);
+        if (me && now >= nextState) {
+            nextState = now + 1.0 / 30;
+            qdp::PlayerState s; s.level = me->level; s.pos = me->pos; s.vel = me->vel; s.yaw = me->yaw;
+            session.send(s.encode(), false);
+        }
+        if (now >= nextReport) {
+            nextReport = now + 15;
+            auto at = [](qdp::Vec3 v) { return std::to_string(int(v.x)) + " " + std::to_string(int(v.y)) + " " + std::to_string(int(v.z)); };
+            std::string line = "status: me " + (me ? at(me->pos) + " level " + std::to_string(me->level) : std::string("not in a level"));
+            for (int i = 0; i < qdp::kMaxPlayers; ++i) {
+                qdp::Interpolator::Sample s;
+                auto& t = team[static_cast<size_t>(i)];
+                if (now - t.heard < 5 && t.motion.sample(now, s)) line += "; player " + std::to_string(i + 1) + " " + at(s.pos) + " level " + std::to_string(t.level) + (t.body.shown() ? " shown" : " not shown") + " ping " + std::to_string(int(session.ping(i) * 1000)) + " ms";
+            }
+            log(line);
+        }
+        if (testStepAt == 0 && std::any_of(team.begin(), team.end(), [](const Teammate& t) { return t.body.shown(); })) {
+            testStepAt = now + 5; // once a teammate is here, wait for the level to settle
+        } else if (testStepAt > 0 && now > testStepAt) {
+            testStepAt = -1;
+            if (const float d = Settings::load().testStep; d != 0) { game.stepForward(now, d); log("test: stepped forward"); }
+        }
+        for (auto& t : team) {
+            qdp::Interpolator::Sample s;
+            if (me && t.level == me->level && now - t.heard < 5 && t.motion.sample(now, s)) t.body.show(game, now, s.pos, s.yaw);
+            else t.body.remove();
+        }
+    }
+
+    void run(int c, double now) {
+        const auto s = Settings::load();
+        qdp::Session::Config config{s.name, s.key, qdp::Game::build(), 10.0};
+        session.leave();
+        if (c == Leave) { log("left the session"); return; }
+        if (c == Host) {
+            if (config.key.empty()) config.key = newKey();
+            if (!socket.open(s.port)) return log("UDP port " + std::to_string(s.port) + " is in use");
+            session.host(config);
+            log("hosting on UDP port " + std::to_string(s.port) + ", join key " + config.key);
+            return;
+        }
+        const auto at = qdp::parseEndpoint(s.address, 27800);
+        if (!at || s.key.empty()) return log("set Address and Key in qdparty.ini first");
+        if (!socket.open(0)) return log("no UDP port could be opened");
+        session.join(config, *at, now);
+        log("joining " + s.address);
+    }
+
+    void receive(int from, std::span<const uint8_t> d) {
+        qdp::Reader r(d);
+        if (static_cast<qdp::Msg>(r.num<uint8_t>()) != qdp::Msg::PlayerState) return;
+        const auto s = qdp::PlayerState::decode(r);
+        if (!s) return;
+        auto& t = team[static_cast<size_t>(from)];
+        if (t.level != s->level) { t.motion.clear(); t.level = s->level; }
+        t.heard = seconds();
+        t.motion.push({t.heard, s->pos, s->vel, s->yaw});
+    }
+};
+
+extern "C" {
+__declspec(dllexport) CppUserModBase* start_mod() { return new QDParty(); }
+__declspec(dllexport) void uninstall_mod(CppUserModBase* mod) { delete mod; }
+}

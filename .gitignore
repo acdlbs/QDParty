@@ -8,3 +8,9 @@
 *.rep/
 decomp/
 out/
+
+build/
+*.obj
+*.lib
+*.exp
+*.def
