@@ -170,8 +170,7 @@ Hazards::Report Hazards::report(double now, uint32_t level, Enemies& enemies) {
         out.began.push_back(std::move(s)); ++count;
     }
     begun.clear();
-    const bool send = now >= nextStates;
-    if (send) nextStates = now + 1.0 / 30;
+    const bool send = due(nextStates, now, 1.0 / 30);
     std::erase_if(going, [&](Going& g) {
         auto* a = static_cast<AActor*>(g.actor.Get());
         if (!a) { out.ended.push_back({now, g.id}); return true; }
@@ -292,7 +291,9 @@ void Rules::start(bool host) {
             for (auto* out = frame.OutParms(); out; out = out->NextOutParm) if (out->Property == p) at = out->PropAddr;
             const auto own = effectsIn(at, static_cast<FStructProperty*>(p)->GetStruct());
             if (self != me) { // a teammate's body: poison and the rest belong to the teammate
-                if (r->hosting && !own.empty() && r->onEffects) { ++r->effectsSent; r->onEffects(self, own); }
+                UObject* by = nullptr;
+                if (FProperty* a = f->FindProperty(FName(STR("Applier"), FNAME_Find)); a && a->GetClass().GetName() == STR("ObjectProperty")) by = *reinterpret_cast<UObject* const*>(frame.Locals() + a->GetOffset_Internal());
+                if (r->hosting && r->onEffects) { r->effectsSent += !own.empty(); r->onEffects(self, own, by); }
                 frame.Code() = nothing;
                 return;
             }

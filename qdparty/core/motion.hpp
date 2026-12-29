@@ -3,6 +3,7 @@
 #include "wire.hpp"
 #include <algorithm>
 #include <deque>
+#include <vector>
 
 namespace qdp {
 inline float wrapDegrees(float a) { a = std::fmod(a + 180.f, 360.f); return a < 0 ? a + 180.f : a - 180.f; }
@@ -15,13 +16,21 @@ public:
     double interval = 1.0 / 15; // how often states are sent
     void heard(double sent, double now) {
         const double lag = now - sent;
-        if (!known || std::abs(lag - base) > 2.0) { base = lag; jitter = 0; known = true; playing = false; last = now; return; }
+        if (known && lag > base + 2.0 && ++strange < 30) return; // left over from a hitch; many in a row: another clock
+        if (!known || std::abs(lag - base) > 2.0) { base = lag; jitter = 0; known = true; playing = false; last = now; lags.clear(); }
+        strange = 0;
         const double dt = std::max(0.0, now - last);
         last = now;
         base = std::min(base + dt * 0.002, lag);           // creeps up, so a clock that drifts is followed
-        jitter = std::max(jitter * std::exp(-dt / 8.0), lag - base); // a late packet is remembered for some seconds
+        lags.push_back(lag);
+        if (lags.size() > 150) lags.pop_front();           // some seconds
+        // Late enough for 97 of 100. Waiting for the very latest would let one bad moment delay everything after it.
+        sorted.assign(lags.begin(), lags.end());
+        const auto mark = sorted.begin() + static_cast<std::ptrdiff_t>((sorted.size() - 1) * 97 / 100);
+        std::nth_element(sorted.begin(), mark, sorted.end());
+        jitter = std::max(0.0, *mark - base);
     }
-    double delay() const { return std::clamp(interval * 1.25 + jitter, 0.05, 0.35); }
+    double delay() const { return std::clamp(interval * 1.5 + jitter, 0.06, 0.35); }
     // The moment to show, in the other PC's time. Never goes back, and changes pace by at most a tenth.
     double show(double now) {
         if (!known) return 0;
@@ -37,7 +46,18 @@ public:
 private:
     bool known = false, playing = false;
     double base = 0, jitter = 0, last = 0, at = 0, shownAt = 0;
+    int strange = 0;
+    std::deque<double> lags;
+    std::vector<double> sorted;
 };
+
+// Whether it is time again, for something done at an even pace. Counting from when it was due and not from when it was
+// done keeps the pace: at 60 frames a second, "a thirtieth after the last time" is often three frames, not two.
+inline bool due(double& next, double now, double every) {
+    if (now < next) return false;
+    next = now - next > every ? now + every : next + every;
+    return true;
+}
 
 // Shows something another PC moves between two known positions. Times are the other PC's (see RemoteClock).
 class Interpolator {

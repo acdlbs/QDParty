@@ -71,7 +71,7 @@ int main() {
     { // refusals and strangers
         Net n; Player h(n, 1), a(n, 2), b(n, 3), c(n, 4), d(n, 5), e(n, 6);
         h.s.host(cfg("Host"));
-        a.s.join(cfg("x", "WRONG"), {1, 27800}, 0); run(n, {&h, &a}, 13); CHECK(a.s.state() == Session::State::Failed && h.s.players().size() == 1);
+        a.s.join(cfg("x", "WRONG"), {1, 27800}, 0); run(n, {&h, &a}, 26); CHECK(a.s.state() == Session::State::Failed && h.s.players().size() == 1);
         a.s.join(cfg("x", "KEY123", "13571"), {1, 27800}, n.now); run(n, {&h, &a}, 1); CHECK(a.s.state() == Session::State::Failed && a.s.error().find("game") != std::string::npos);
         for (auto* p : {&b, &c, &d}) p->s.join(cfg("p"), {1, 27800}, n.now);
         run(n, {&h, &b, &c, &d}, 1); e.s.join(cfg("late"), {1, 27800}, n.now); run(n, {&h, &b, &c, &d, &e}, 1);
@@ -118,6 +118,26 @@ int main() {
     { // an enemy's health while two players hit it
         HealthView h; CHECK(h.show(100, 0) == 100); h.hit(1, 10); h.hit(2, 10); CHECK(h.show(100, 0) == 80); CHECK(h.show(70, 0) == 50); // the friend's 30 shows at once
         CHECK(h.show(60, 1) == 50); CHECK(h.show(50, 2) == 50 && !h.waiting()); h.hit(3, 80); CHECK(h.show(50, 2) == 1); CHECK(h.show(50, 3) == 50); CHECK(h.show(-3, 3) == -3);
+    }
+    { // an even pace at 60 frames a second, and no burst after a hitch
+        double next = 0; int n = 0; for (int f = 0; f < 600; ++f) n += due(next, f / 60. + (f % 3) * 1e-4, 1 / 30.); CHECK(n >= 298 && n <= 301);
+        n = 0; for (int f = 0; f < 6; ++f) n += due(next, 20 + f / 60., 1 / 30.); CHECK(n <= 4);
+    }
+    { // one late packet does not slow everything after it, a hitch is not taken for a new clock, a new clock is
+        RemoteClock c(1 / 30.); double t = 0; for (; t < 10; t += 1 / 30.) c.heard(t + 500, t + .05); const double calm = c.delay();
+        c.heard(t + 500, t + .3); CHECK(std::abs(c.delay() - calm) < .01); c.heard(t + 495, t); const double at = c.show(t); CHECK(std::abs(at - (t + 500 - .05 - calm)) < .02);
+        for (int i = 0; i < 60; ++i, t += 1 / 30.) c.heard(t + 900, t + .05); CHECK(std::abs(c.show(t) - (t + 900 - .05 - c.delay())) < .05);
+        for (int i = 0; i < 300; ++i, t += 1 / 30.) c.heard(t + 900, t + (i % 5 == 0 ? .15 : .05)); CHECK(c.delay() > calm + .08); // often late: wait for them
+    }
+    { // blows: gone from there is dodged; standing, stepping closer, or a hit of no enemy is not
+        Hurt h{10}; h.sent = 5; h.enemy = 3; h.distance = 200; h.at = {200, 0, 0}; const auto d = h.encode(); Reader r(d); r.num<uint8_t>(); const auto o = Hurt::decode(r);
+        CHECK(o && o->enemy == 3 && o->sent == 5 && o->at.x == 200); CHECK(!h.dodged({200, 0, 0}, {})); CHECK(!h.dodged({330, 0, 0}, {})); CHECK(h.dodged({450, 0, 0}, {})); CHECK(h.dodged({150, 260, 0}, {})); CHECK(!h.dodged({-60, 0, 0}, {}));
+        h.enemy = 0; CHECK(!h.dodged({900, 0, 0}, {})); h.enemy = 3; h.distance = 1000; h.at = {1000, 0, 0}; CHECK(!h.dodged({1300, 0, 0}, {}));
+    }
+    { // a lost important message is made up for well before a round trip
+        Net n; n.delay = 0.1; Player h(n, 1), a(n, 2); h.s.host(cfg("Host")); a.s.join(cfg("Ann"), {1, 27800}, 0); run(n, {&h, &a}, 3);
+        n.loss = 1; h.s.send(msg(1), true); n.loss = 0; run(n, {&h, &a}, 0.16); CHECK(a.got.size() == 1);
+        for (uint32_t i = 0; i < 200; ++i) h.s.send(msg(i), false); run(n, {&h, &a}, 1); CHECK(a.s.traffic().expected == a.s.traffic().arrived); CHECK(h.s.traffic().out > 2000);
     }
     { // smoothness on a bad connection: 40 ms and up to 90 ms more, 5 % lost, the other clock 1000 s ahead
         struct P { double due, sent; Vec3 pos; };

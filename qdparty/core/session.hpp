@@ -24,7 +24,7 @@ public:
 
 constexpr int kMaxPlayers = 4;
 constexpr size_t kMaxPayload = 1100;
-constexpr uint16_t kProtocol = 4;
+constexpr uint16_t kProtocol = 5;
 
 class Session {
 public:
@@ -54,6 +54,8 @@ public:
     int self() const { return me; }
     const std::string& error() const { return err; }
     const std::map<int, std::string>& players() const { return names; }
+    struct Traffic { uint64_t out = 0, in = 0, expected = 0, arrived = 0; }; // bytes; and unreliable packets, to know the loss
+    const Traffic& traffic() const { return total; }
     double ping(int player) const { auto i = peers.find(st == State::Hosting ? player : 0); return i == peers.end() ? 0 : i->second.rtt; }
 
 private:
@@ -66,7 +68,7 @@ private:
         std::array<uint64_t, kMaxPlayers> recvOlder{};       // which of the 64 before it came too
         std::array<uint32_t, kMaxPlayers> relaySeq{};
         uint32_t relOut = 0, relIn = 0;
-        struct Pending { uint32_t seq; Bytes data; double sentAt; };
+        struct Pending { uint32_t seq; Bytes data; double sentAt; int again = 0; };
         std::deque<Pending> pending;
         std::map<uint32_t, Bytes> early; // reliable packets that came before one they follow
         bool ackDue = false;
@@ -74,6 +76,7 @@ private:
     enum class Kind : uint8_t { Hello = 1, Welcome, Reject, Unreliable, Reliable, Ack, Ping, Pong, Bye };
 
     Datagrams& net;
+    Traffic total;
     Config cfg;
     State st = State::Idle;
     std::string err;

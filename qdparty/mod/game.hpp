@@ -122,6 +122,7 @@ public:
     void scan(uint32_t level);                      // every frame: looks through a few of the game's objects
     std::vector<RC::Unreal::UObject*> all();        // every enemy known
     void release();                                                                               // gives the enemies back to this game's AI
+    std::optional<Vec3> placeOf(uint32_t id);                   // joined: where the host's enemy is shown
     uint32_t idOf(RC::Unreal::UObject* enemy);                 // 0 if it is not synced
     RC::Unreal::UObject* synced(uint32_t id);                  // joined: the enemy that follows the host's
     std::string describe(uint32_t id);  // for tests
@@ -134,14 +135,15 @@ public:
     int kills = 0; uint32_t lastKill = 0; // enemies that died here because they died in the host's game
     int ghosts = 0; // told to die, but would not
     int animsSent = 0, animsPlayed = 0, animsFailed = 0;
+    double delay() const { return clock.delay(); }
     double showing() const { return shownNow; } // joined: the moment of the host's game now shown
     struct Stats { int fromHost = 0, matched = 0, unplaced = 0; float firstGap = 0, gap = 0, farthest = 0; uint32_t which = 0; } stats;           // gaps in cm, averages
 private:
     struct Track { Interpolator motion; double heard = 0; double diedAt = -1e9; bool dead = false, killed = false, driven = false; float firstGap = -1, hostHp = 0, hp = -1; HealthView health; uint32_t counted = 0; double sent = 0; std::string hold; float holdRate = 1; int killTries = 0; double nextKill = 0; bool awake = false, boss = false, shownAwake = false; Vec3 at; double lacking = 0, nextSpawn = 0, nextStage = 0; std::optional<float> sword; int spawnTries = 0; RC::Unreal::FWeakObjectPtr enemy; };
     std::map<uint32_t, RC::Unreal::FWeakObjectPtr> spawners; // and enemies placed in the level without one
     std::map<uint32_t, Track> tracks;
-    struct Seen { RC::Unreal::FWeakObjectPtr enemy; Vec3 pos; std::string montage; float position = 0; bool holding = false; int repeats = 0; double began = 0, told = 0; };
-    RemoteClock clock{1.0 / 15};
+    struct Seen { RC::Unreal::FWeakObjectPtr enemy; Vec3 pos; std::string montage; float position = 0; bool holding = false; int repeats = 0; double began = 0, told = 0; Vec3 sentAt; float sentYaw = 0, sentHp = -1; double sent = 0, changed = 0; };
+    RemoteClock clock{1.0 / 30};
     std::vector<EnemyAnim> waiting; // joined: animations whose moment has not come yet
     std::map<uint32_t, Stage> stage, told; // joined: as heard; host: as sent
     std::vector<std::pair<Wake, double>> starts;
@@ -149,6 +151,7 @@ private:
     std::map<uint32_t, double> shownSince; // spawners whose part of the map is there, and since when
     std::map<uint32_t, Seen> seen; // host: the enemies reported last
     uint32_t indexedLevel = 0;
+    double hostHeard = 0, resumed = 0; // joined: when anything came last, and when it began to after a silence
     double shownNow = 0, newest = 0; // newest: sent with the newest batch heard
     uint32_t hits = 0;                // joined: this player's hits so far; the host counts the same ones
     int32_t cursor = 0;
@@ -243,9 +246,9 @@ public:
     struct Player { bool present = false; Vec3 pos; float yaw = 0, health = 0; };
     bool fighting(int player) const; // is an enemy awake and after this player?
     std::function<void(int player, const Hurt& hurt)> onHurt; // an enemy hurt a teammate's body
-    void update(Game& game, double now, const std::array<Player, kMaxPlayers>& players, Enemies* choose); // [0] is the host
+    void update(Game& game, double now, const std::array<Player, kMaxPlayers>& players, Enemies& enemies, bool choose); // [0] is the host
     void hit(RC::Unreal::UObject* enemy, int player, float share, double now);
-    void affect(RC::Unreal::UObject* body, const std::vector<Effect>& effects); // a hit on a teammate's body does this
+    void affect(RC::Unreal::UObject* body, const std::vector<Effect>& effects, RC::Unreal::UObject* by); // a hit on a teammate's body does this
     void stop();
     std::string status() const; // for the log
     std::string awake() const;  // for tests: the state of every enemy that is fighting
@@ -253,6 +256,7 @@ private:
     struct Choice { RC::Unreal::FWeakObjectPtr enemy; Threat threat; int player = 0; double seen = 0; bool attacking = false, sightOurs = false; };
     std::array<RC::Unreal::FWeakObjectPtr, kMaxPlayers> bodies;
     std::array<std::vector<Effect>, kMaxPlayers> suffered;
+    std::array<RC::Unreal::FWeakObjectPtr, kMaxPlayers> struckBy;
     std::unordered_map<RC::Unreal::UObject*, Choice> choices;
     RC::Unreal::FWeakObjectPtr hostPawn;
     double nextSpawn = 0;

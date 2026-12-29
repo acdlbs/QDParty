@@ -463,9 +463,14 @@ std::vector<EnemyBatch> Enemies::report(double now, uint32_t level, const std::v
         if (d >= (seen.count(id) ? kEnemyRange * 1.25f : kEnemyRange)) { seen.erase(id); continue; }
         auto& was = seen[id];
         if (was.enemy.Get() != e) was = {FWeakObjectPtr(e), at, {}, 0};
-        const bool moved = (was.pos - at).length() > 1;
         was.pos = at;
-        if (!all && (d > 4000 || (!moved && !flag(e, STR("bAggrod"))))) continue;
+        // One far away that just stands there is sent five times a second, any other on every turn, and for a moment after
+        // it stopped: the message that says where may be lost.
+        const float yaw = wrapDegrees(static_cast<float>(e->K2_GetActorRotation().GetYaw())), hp = hpOf(e) ? *hpOf(e) : 0;
+        if ((was.sentAt - at).length() > 1 || std::abs(wrapDegrees(was.sentYaw - yaw)) > 1 || was.sentHp != hp || flag(e, STR("bAggrod"))) was.changed = now;
+        const bool still = now - was.changed > 0.3;
+        if (all ? still && d > 4000 && now - was.sent < 0.19 : still || d > 4000) continue;
+        was.sentAt = at; was.sentYaw = yaw; was.sentHp = hp; was.sent = now;
         found.push_back({d, {id, at, wrapDegrees(static_cast<float>(e->K2_GetActorRotation().GetYaw())), flag(e, STR("bDead")), hpOf(e) ? *hpOf(e) : 0, flag(e, STR("bAggrod")), inBossFight(e), false}});
     }
     // The nearest first: when there are too many for a few packets, the far ones are left out.
@@ -528,6 +533,8 @@ EnemyBatch Enemies::deaths(uint32_t level) {
 
 void Enemies::receive(const EnemyBatch& batch, double now) {
     if (batch.sent > 0) clock.heard(batch.sent, now);
+    if (now - hostHeard > 0.5) resumed = now; // after silence, give the rest of them time to arrive
+    hostHeard = now;
     if (batch.level != indexedLevel) return;
     if (batch.sent >= newest) { toughness = batch.toughness; newest = batch.sent; }
     for (const auto& e : batch.enemies) {
@@ -788,8 +795,11 @@ std::vector<EnemyBatch> Enemies::missing(double now, uint32_t level, Vec3 host) 
 void Enemies::follow(double now, uint32_t level, Vec3 me) {
     stats = {};
     const double show = shownNow = clock.show(now);
+    // How long ago something was heard, as far as the connection worked. While nothing at all arrives, the enemies
+    // wait where they are; giving them back to this game at every hiccup would send them off and back again.
+    const auto silent = [&](double heard) { return now - hostHeard > 10 ? now - heard : hostHeard - std::max(heard, resumed); };
     for (auto it = hidden.begin(); it != hidden.end();) {
-        if (now - it->second.heard > 4) { hide(it->first, it->second, false); it = hidden.erase(it); continue; }
+        if (silent(it->second.heard) > 4) { hide(it->first, it->second, false); it = hidden.erase(it); continue; }
         if (now - it->second.since > 2.5) hide(it->first, it->second, true);
         ++it;
     }
@@ -806,7 +816,7 @@ void Enemies::follow(double now, uint32_t level, Vec3 me) {
     newcomers.clear();
     for (auto it = makes.begin(); it != makes.end();) {
         auto& m = it->second;
-        if (now - m.heard > 10) { if (auto* e = static_cast<AActor*>(m.enemy.Get()); e && !flag(e, STR("bDead"))) e->K2_DestroyActor(); it = makes.erase(it); continue; }
+        if (silent(m.heard) > 10) { if (auto* e = static_cast<AActor*>(m.enemy.Get()); e && !flag(e, STR("bDead"))) e->K2_DestroyActor(); it = makes.erase(it); continue; }
         if (m.what.id) {
             UObject* cls = loadAsset(StringType(m.what.cls.begin(), m.what.cls.end()).c_str());
             UObject* data = m.what.data.empty() ? nullptr : loadAsset(StringType(m.what.data.begin(), m.what.data.end()).c_str());
@@ -836,7 +846,7 @@ void Enemies::follow(double now, uint32_t level, Vec3 me) {
         auto& t = it->second;
         const auto s = spawners.find(it->first);
         AActor* e = s == spawners.end() ? nullptr : managedEnemy(s->second);
-        if (now - t.heard > 1) { // out of the host's range: this game runs it again
+        if (silent(t.heard) > 1) { // out of the host's range: this game runs it again
             if (e && t.shownAwake) Call(e, STR("ForceUnaggro")).run();
             if (const auto m = makes.find(it->first); m != makes.end()) { if (e && !flag(e, STR("bDead"))) e->K2_DestroyActor(); makes.erase(m); } // the host's is gone
             else if (e && t.driven) setAIDisabled(e, false);
@@ -969,6 +979,12 @@ void Enemies::record(std::ostream& out, double at) {
     for (auto& [id, t] : tracks) if (t.driven) line(id, t.enemy.Get());
 }
 
+std::optional<Vec3> Enemies::placeOf(uint32_t id) {
+    const auto t = tracks.find(id);
+    auto* e = t == tracks.end() ? nullptr : static_cast<AActor*>(t->second.enemy.Get());
+    return e ? std::optional(toVec(e->K2_GetActorLocation())) : std::nullopt;
+}
+
 uint32_t Enemies::idOf(UObject* enemy) {
     if (!enemy) return 0;
     for (auto& [id, s] : seen) if (s.enemy.Get() == enemy) return id;
@@ -1071,7 +1087,7 @@ void Enemies::release() {
     seen.clear();
     waiting.clear();
     clock.reset();
-    newest = 0; hits = 0; counted = {};
+    newest = 0; hits = 0; hostHeard = resumed = 0; counted = {};
 }
 
 namespace {
@@ -1341,8 +1357,7 @@ Shots::Report Shots::report(double now, uint32_t level, Enemies& enemies) {
         out.began.push_back(m); flying.push_back(s); ++count;
     }
     begun.clear();
-    const bool send = now >= nextStates;
-    if (send) nextStates = now + 1.0 / 30;
+    const bool send = due(nextStates, now, 1.0 / 30);
     std::erase_if(flying, [&](Shot& s) {
         UObject* o = s.actor.Get();
         const bool hit = o && flag(o, STR("AlreadyHit"));
@@ -1452,7 +1467,8 @@ void Targeting::hook() {
     }, o);
 }
 
-void Targeting::update(Game& game, double now, const std::array<Player, kMaxPlayers>& players, Enemies* choose) {
+void Targeting::update(Game& game, double now, const std::array<Player, kMaxPlayers>& players, Enemies& choose_, bool chooseNow) {
+    Enemies* choose = chooseNow ? &choose_ : nullptr;
     AActor* host = game.pawn(now);
     if (!host) return;
     hostPawn = host;
@@ -1482,7 +1498,12 @@ void Targeting::update(Game& game, double now, const std::array<Player, kMaxPlay
         if (auto* h = body->GetValuePtrByPropertyNameInChain<float>(STR("Health"))) {
             // Only a gauge of the damage done. It must never run out: the game would take the body's death for the
             // host's own and end the host's game.
-            const Hurt hurt{given[i] > 0 && *h < given[i] - 0.01f ? given[i] - *h : 0.f, std::exchange(suffered[i], {})};
+            Hurt hurt{given[i] > 0 && *h < given[i] - 0.01f ? given[i] - *h : 0.f, std::exchange(suffered[i], {})};
+            hurt.sent = now;
+            hurt.at = toVec(body->K2_GetActorLocation());
+            bool part = false;
+            if (auto* by = static_cast<AActor*>(enemyBehind(struckBy[i].Get(), part))) { hurt.enemy = choose_.idOf(by); hurt.distance = (toVec(by->K2_GetActorLocation()) - hurt.at).length(); }
+            struckBy[i].Reset();
             if ((hurt.amount > 0 || !hurt.effects.empty()) && onHurt) onHurt(static_cast<int>(i), hurt);
             *h = given[i] = kBodyHealth;
         }
@@ -1514,8 +1535,8 @@ void Targeting::hit(UObject* enemy, int player, float share, double now) {
     if (const auto c = choices.find(enemy); c != choices.end()) c->second.threat.hit(player, share, now);
 }
 
-void Targeting::affect(UObject* body, const std::vector<Effect>& effects) {
-    for (size_t i = 1; i < bodies.size(); ++i) if (bodies[i].Get() == body) addEffects(suffered[i], effects);
+void Targeting::affect(UObject* body, const std::vector<Effect>& effects, UObject* by) {
+    for (size_t i = 1; i < bodies.size(); ++i) if (bodies[i].Get() == body) { addEffects(suffered[i], effects); struckBy[i] = by; }
 }
 
 bool Targeting::fighting(int player) const {

@@ -23,6 +23,9 @@ bool UdpSocket::open(uint16_t port, bool loopbackOnly) {
     u_long nonBlocking = 1; ioctlsocket(s, FIONBIO, &nonBlocking);
     BOOL off = FALSE; DWORD n = 0; // without this, one unreachable peer makes recvfrom fail for all of them
     WSAIoctl(s, SIO_UDP_CONNRESET, &off, sizeof off, nullptr, 0, &n, nullptr, nullptr);
+    const int room = 1 << 20; // what arrives while the game is busy loading must not push out the rest
+    setsockopt(s, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&room), sizeof room);
+    setsockopt(s, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&room), sizeof room);
     sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(port); a.sin_addr.s_addr = htonl(loopbackOnly ? INADDR_LOOPBACK : INADDR_ANY);
     if (bind(s, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) { close(); return false; }
     return true;

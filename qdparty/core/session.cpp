@@ -4,7 +4,7 @@
 namespace qdp {
 namespace {
 constexpr uint32_t kMagic = 0x31504451; // "QDP1"
-constexpr double kHelloEvery = 0.5, kJoinFor = 12.0, kPingEvery = 1.0;
+constexpr double kHelloEvery = 0.5, kJoinFor = 25.0, kPingEvery = 1.0;
 constexpr size_t kMaxPending = 2048;
 constexpr uint32_t kEarlyWindow = 256;
 enum Inner { User = 0, PlayerJoined = 1, PlayerLeft = 2 };
@@ -29,7 +29,7 @@ void Session::leave() {
 void Session::fail(std::string why) { peers.clear(); names.clear(); st = State::Failed; err = std::move(why); }
 
 void Session::transmit(Peer& p, Kind k, std::span<const uint8_t> body) {
-    Writer w = header(k, p.token); w.raw(body); net.send(p.at, w.out);
+    Writer w = header(k, p.token); w.raw(body); total.out += w.out.size(); net.send(p.at, w.out);
 }
 
 void Session::sendUnreliable(Peer& p, int from, std::span<const uint8_t> data) {
@@ -84,10 +84,14 @@ void Session::update(double now) {
     for (auto& [id, p] : peers) {
         if (now - p.lastHeard > cfg.timeout) { gone.push_back(id); continue; }
         const double resend = std::clamp(p.rtt * 1.5, 0.05, 0.5);
+        const bool calm = p.pending.size() < 40;
         int budget = 32;
         for (auto& m : p.pending) {
             if (!budget) break;
-            if (now - m.sentAt >= resend) { m.sentAt = now; transmit(p, Kind::Reliable, m.data); --budget; }
+            // A small one goes out a second time almost at once: everything after a lost one has to wait for it, and
+            // finding out takes a round trip. After that ever more slowly, not to choke a connection that is stuck.
+            const double wait = m.again == 0 ? (calm && m.data.size() < 400 ? std::min(0.03, resend) : resend) : std::min(resend * (1 << std::min(m.again - 1, 4)), 1.0);
+            if (now - m.sentAt >= wait) { m.sentAt = now; ++m.again; transmit(p, Kind::Reliable, m.data); --budget; }
         }
         if (p.ackDue) { p.ackDue = false; Writer w; w.num(p.relIn); transmit(p, Kind::Ack, w.out); }
         if (now - p.lastPing >= kPingEvery) { p.lastPing = now; Writer w; w.num(now); transmit(p, Kind::Ping, w.out); }
@@ -149,6 +153,7 @@ void Session::handle(const Endpoint& from, std::span<const uint8_t> packet) {
     if (id < 0) return;
     Peer& p = peers[id];
     p.lastHeard = clock;
+    total.in += packet.size();
     switch (kind) {
     case Kind::Ping: transmit(p, Kind::Pong, r.rest()); break;
     case Kind::Pong: { const double t = r.num<double>(); if (r.done() && t <= clock && clock - t < 10) p.rtt = p.rtt * 0.8 + (clock - t) * 0.2; break; }
@@ -200,12 +205,15 @@ void Session::deliver(int peerId, Reader& r, bool reliable) {
         if (!r.ok) return;
         if (newer(seq, last)) {
             const uint32_t on = seq - last;
+            if (last && on < 1000) total.expected += on;
+            if (last) ++total.arrived;
             older = on > 64 ? 0 : (on == 64 ? 0 : older << on) | uint64_t{1} << (on - 1);
             last = seq;
         } else {
             const uint32_t back = last - seq;
             if (back == 0 || back > 64 || older >> (back - 1) & 1) return; // a repeat, or too old to matter
             older |= uint64_t{1} << (back - 1);
+            ++total.arrived;
         }
     }
     const int to = r.num<int8_t>();

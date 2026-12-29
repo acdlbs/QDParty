@@ -133,10 +133,21 @@ struct EnemyBatch {
 struct Hurt {
     float amount = 0;
     std::vector<Effect> effects = {};
-    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::Hurt)); w.num(amount); writeEffects(w, effects); return w.out; }
+    double sent = 0;     // the host's clock: when it landed there
+    uint32_t enemy = 0;  // whose blow it was, if known
+    float distance = 0;  // from that enemy to where the host had the player
+    Vec3 at = {};        // where that was
+    // The host saw the player where they were a moment ago. Who has got away since, on their own screen, was not hit:
+    // the game knows no other way to dodge than being somewhere else.
+    bool dodged(Vec3 me, Vec3 enemyHere) const {
+        return enemy && (me - at).length() > std::max(200.f, distance * 0.35f) && (me - enemyHere).length() > distance - 50;
+    }
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::Hurt)); w.num(amount); writeEffects(w, effects); w.num(sent); w.num(enemy); w.num(distance); w.vec(at); return w.out; }
     static std::optional<Hurt> decode(Reader& r) {
         Hurt h; h.amount = r.num<float>();
-        if (!readEffects(r, h.effects) || !r.done() || !(h.amount >= 0) || h.amount > 100'000 || (h.amount == 0 && h.effects.empty())) return std::nullopt;
+        const bool fine = readEffects(r, h.effects);
+        h.sent = r.num<double>(); h.enemy = r.num<uint32_t>(); h.distance = r.num<float>(); h.at = r.vec();
+        if (!fine || !r.done() || !sane(h.at) || !std::isfinite(h.sent) || !(h.distance >= 0) || !(h.amount >= 0) || h.amount > 100'000 || (h.amount == 0 && h.effects.empty())) return std::nullopt;
         return h;
     }
 };

@@ -18,6 +18,9 @@ PLAY
 - Co-op has saves of its own. Your normal saves are not played on. A copy of them now and then is still wise.
 
 GOOD TO KNOW
+- The player with the best connection (cable, not Wi-Fi) should host: everything goes through the host.
+- Windows may ask about the firewall when you host. For playing by Steam invitation it does not matter what you answer.
+- Leave the game running when you host: if it is closed, everybody is out.
 - Close Queen's Domain before you start an online game that has anti-cheat.
 - An antivirus may be suspicious of dwmapi.dll or UE4SS.dll: loading code into a game is what they are for. They are
   the unchanged files of UE4SS 4.0.0 (github.com/UE4SS-RE/RE-UE4SS, MIT License: see ue4ss\LICENSE).
