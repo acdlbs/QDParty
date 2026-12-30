@@ -61,3 +61,12 @@ From the game's own class data and test runs with two copies of the game (see [`
 - The mesh that leads has to be hidden with `SetHiddenInGame` and `VisibilityBasedAnimTickOption` 0, or it stops moving.
 - The knights' helmets are modelled in place on the standing body: attach them to the body first, then to the bone `Helmet` keeping
   where they are.
+
+## Players and arenas
+
+- Many scripts call `EnableInput` on the player (pickups, checkpoints, scenes), so `DisableInput` does not last. The controller also moves the
+  player past it, through `AddMovementInputAxes` and `AddRightAnalogueInput`.
+- Damage to a player goes through `TryApplyDamage`, which asks `Get Defense Damage Mult` once for each hit.
+- The two Whale Kings wait for a player to cross the edge of their arena. One who is teleported in may never cross it. The one in the Stone
+  Garden falls asleep, healed, 3 s after any player leaves the arena.
+- `ActivateEnemyAI` plays an enemy's whole entrance whenever its AI is off, also for one that has been fighting for a while.

@@ -168,6 +168,38 @@ bool Game::pressed(double now, const wchar_t* key) {
     c.set(STR("Key"), k);
     return c.run() && c.get<bool>(STR("ReturnValue"));
 }
+bool Game::holding(double now, const TCHAR* action, bool& pad) {
+    AActor* p = pawn(now);
+    static UObject* const input = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/FB_Utils.Default__FB_InputSubsystem"));
+    if (!p || !input) return false;
+    Call c(input, STR("IsInputActionKeyDown"));
+    c.set(STR("WorldContextObject"), static_cast<UObject*>(p)).set(STR("Action"), FName(action, FNAME_Add));
+    if (!c.run() || !c.get<bool>(STR("ReturnValue"))) return false;
+    pad = c.get<bool>(STR("bIsGamepadKey"));
+    return true;
+}
+std::string Game::keyFor(double now, const TCHAR* action, bool pad) {
+    struct Key { FName name; void* details[2]; }; // FKey
+    struct List { Key* data; int32 num, max; };
+    Call find(gameplayStatics(), STR("GetGameInstance"));
+    find.set(STR("WorldContextObject"), static_cast<UObject*>(pawn(now)));
+    if (!pawn(now) || !find.run()) return {};
+    Call c(find.get<UObject*>(STR("ReturnValue")), STR("Get Current Bindings For Action"));
+    c.set(STR("Input"), FName(action, FNAME_Add)).set(STR("Gamepad"), pad);
+    if (!c.run()) return {};
+    const auto keys = c.get<List>(STR("Bindings"));
+    for (int32 i = 0; keys.data && i < std::min(keys.num, 4); ++i) {
+        const auto w = keys.data[i].name.ToString();
+        std::string n(w.begin(), w.end());
+        if (n.empty() || n == "None") continue;
+        static const std::map<std::string, std::string> known{{"Gamepad_FaceButton_Bottom", "A"}, {"Gamepad_FaceButton_Right", "B"}, {"Gamepad_FaceButton_Left", "X"}, {"Gamepad_FaceButton_Top", "Y"}, {"Gamepad_LeftShoulder", "LB"}, {"Gamepad_RightShoulder", "RB"},
+            {"Gamepad_LeftTrigger", "LT"}, {"Gamepad_RightTrigger", "RT"}, {"Gamepad_LeftThumbstick", "Left stick"}, {"Gamepad_RightThumbstick", "Right stick"}, {"Gamepad_DPad_Up", "D-pad up"}, {"Gamepad_DPad_Down", "D-pad down"}, {"Gamepad_DPad_Left", "D-pad left"}, {"Gamepad_DPad_Right", "D-pad right"},
+            {"LeftMouseButton", "Left mouse"}, {"RightMouseButton", "Right mouse"}, {"MiddleMouseButton", "Middle mouse"}, {"ThumbMouseButton", "Mouse 4"}, {"ThumbMouseButton2", "Mouse 5"}, {"SpaceBar", "Space"}, {"LeftShift", "Shift"}, {"LeftControl", "Ctrl"}, {"LeftAlt", "Alt"}};
+        const auto k = known.find(n);
+        return k != known.end() ? k->second : n;
+    }
+    return {};
+}
 void Game::takeInput(double now, bool on) {
     if (AActor* p = pawn(now)) Call(p, on ? STR("DisableInput") : STR("EnableInput")).set(STR("PlayerController"), controller.Get()).run();
 }
@@ -577,7 +609,7 @@ std::vector<EnemyBatch> Enemies::report(double now, uint32_t level, const std::v
     if (found.size() > 4 * EnemyBatch::kMax) found.resize(4 * EnemyBatch::kMax);
     std::vector<EnemyBatch> out;
     for (auto& [d, e] : found) {
-        if (out.empty() || out.back().enemies.size() == EnemyBatch::kMax) { out.emplace_back(); out.back().level = level; out.back().sent = now; out.back().toughness = toughness; out.back().counted = counted; }
+        if (out.empty() || out.back().enemies.size() == EnemyBatch::kMax) { out.emplace_back(); out.back().level = level; out.back().sent = now; out.back().toughness = toughness; out.back().sturdy = sturdy; out.back().fierce = fierce; out.back().sharing = sharing; out.back().counted = counted; }
         out.back().enemies.push_back(e);
     }
     return out;
@@ -635,7 +667,7 @@ void Enemies::receive(const EnemyBatch& batch, double now) {
     if (now - hostHeard > 0.5) resumed = now; // after silence, give the rest of them time to arrive
     hostHeard = now;
     if (batch.level != indexedLevel) return;
-    if (batch.sent >= newest) { toughness = batch.toughness; newest = batch.sent; }
+    if (batch.sent >= newest) { toughness = batch.toughness; sturdy = batch.sturdy; fierce = batch.fierce; sharing = batch.sharing; newest = batch.sent; }
     for (const auto& e : batch.enemies) {
         if (e.absent) {
             if (const auto t = tracks.find(e.id); t != tracks.end() && now - t->second.diedAt < 15) continue; // it dies here too
@@ -704,11 +736,78 @@ bool Enemies::wake(const Wake& w, AActor* me) {
         }
         if (me && (toVec(static_cast<AActor*>(o)->K2_GetActorLocation()) - toVec(me->K2_GetActorLocation())).length() < 3000) Call(objectProperty(o, STR("Door")), STR("EnableDoor")).run(); // never shut someone out
         return Call(o, STR("CustomEvent_0")).run();
+    case Wake::Arena: return arenaOf(o) != Arena::None && startArena(o);
     case Wake::Shield: { UObject* e = managedEnemy(s->second); return e && Call(e, STR("SpecialShieldBreak")).run(); }
     }
     return false;
 }
 
+Enemies::Arena Enemies::arenaOf(UObject* s) {
+    static const FName whale(STR("WhaleKing_Spawner_C"), FNAME_Add), stone(STR("WhaleKing_SZ_Spawner_C"), FNAME_Add), mage(STR("Boner_Black_Mage_Spawner_C"), FNAME_Add);
+    const FName n = s ? s->GetClassPrivate()->GetNamePrivate() : FName();
+    return n == whale ? Arena::Whale : n == stone ? Arena::StoneWhale : n == mage ? Arena::Mage : Arena::None;
+}
+bool Enemies::follows(UObject* s) { UObject* e = objectProperty(s, STR("CurrentManagedEnemy")); return e && idOf(e) != 0; }
+bool Enemies::startArena(UObject* s) {
+    UObject* e = objectProperty(s, STR("CurrentManagedEnemy"));
+    if (!e || flag(e, STR("bDead"))) return false;
+    auto& w = arenaBosses[hashOf(s)];
+    if (w.enemy.Get() != e) w = {FWeakObjectPtr(e)};
+    if (w.begun) return true;
+    w.begun = true;
+    if (arenaOf(s) == Arena::StoneWhale) return Call(e, STR("PlayerEnteredArena")).run();
+    return arenaOf(s) != Arena::Whale || Call(e, STR("ActivateEnemyAI")).run(); // does nothing for one that is awake
+}
+void Enemies::arenas(double now, const std::vector<Vec3>& players, bool joined) {
+    if (now < nextArenas) return;
+    nextArenas = now + 0.2;
+    for (auto& [id, weak] : spawners) {
+        UObject* s = weak.Get();
+        const Arena kind = arenaOf(s);
+        if (kind != Arena::Whale && kind != Arena::StoneWhale) continue;
+        UObject* e = objectProperty(s, STR("CurrentManagedEnemy"));
+        if (!e || flag(e, STR("bDead")) || toVec(static_cast<AActor*>(s)->K2_GetActorLocation()).length() < 1) { arenaBosses.erase(id); continue; }
+        auto& w = arenaBosses[id];
+        if (w.enemy.Get() != e) w = {FWeakObjectPtr(e), now};
+        auto* inside = valueOf<bool>(e, STR("PlayerIsInArena"));
+        if (joined) { // the host's one decides; here it only has to look and sound alike
+            const auto t = tracks.find(id);
+            if (t == tracks.end() || !t->second.driven) continue; // out of the host's reach: this game's own
+            if (t->second.awake && !w.begun) startArena(s);
+            if (inside) *inside = t->second.awake;
+            continue;
+        }
+        if (now - w.since < 1.5) continue; // it was only just made
+        struct F3 { float x, y, z; };
+        Call box(UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Engine.Default__KismetSystemLibrary")), STR("GetComponentBounds"));
+        box.set(STR("Component"), objectProperty(s, kind == Arena::Whale ? STR("Cylinder_0") : STR("ArenaArea")));
+        if (!objectProperty(s, kind == Arena::Whale ? STR("Cylinder_0") : STR("ArenaArea")) || !box.run()) continue;
+        const F3 mid = box.get<F3>(STR("Origin")), half = box.get<F3>(STR("BoxExtent"));
+        const bool anyone = std::any_of(players.begin(), players.end(), [&](Vec3 p) {
+            const float x = (p.x - mid.x) / std::max(half.x, 1.f), y = (p.y - mid.y) / std::max(half.y, 1.f);
+            return std::abs(p.z - mid.z) < half.z + 90 && (kind == Arena::Whale ? x * x + y * y < 1 : std::abs(x) < 1 && std::abs(y) < 1);
+        });
+        if (kind == Arena::Whale) { // it sleeps with its AI off until it is started, also after it was made anew
+            if (anyone && flag(e, STR("bIsAIDisabled")) && now - w.tried > 5) { w.tried = now; w.begun = false; if (startArena(s)) { ++begunHere; if (onArena) onArena(s); } }
+        } else if (inside && anyone && !*inside) { w.begun = false; if (startArena(s)) { ++begunHere; if (onArena) onArena(s); } }
+        else if (inside && !anyone) *inside = false;
+    }
+}
+void Enemies::showBars(double now, Vec3 me, AActor* pawn) {
+    if (!pawn) return;
+    static double next = 0;
+    if (now < next) return;
+    next = now + 0.5;
+    for (auto& [id, weak] : spawners) {
+        AActor* e = managedEnemy(weak);
+        if (!e || !flag(e, STR("bAggrod")) || flag(e, STR("bDead")) || !inBossFight(e) || (toVec(e->K2_GetActorLocation()) - me).length() > 8000) continue;
+        auto& b = bars[id];
+        if (b.first.Get() == e && b.second.Get() == pawn) continue;
+        UObject* group = objectProperty(objectProperty(e, STR("OwningSpawner")), STR("Boss Group DA"));
+        // Does nothing if the bar is there already.
+        if (Call(pawn, STR("ActivateBossHPBar")).set(STR("Enemy"), static_cast<UObject*>(e)).set(STR("Group"), group).run()) b = {FWeakObjectPtr(e), FWeakObjectPtr(pawn)};
+    }
+}
 void Enemies::begin(double now, const std::vector<Vec3>& near_, AActor* me, bool joined) {
     if (near_.empty()) return;
     const Vec3 at = near_[0];
@@ -1247,7 +1346,7 @@ void Enemies::release() {
     for (auto& [id, h] : hidden) hide(id, h, false);
     for (auto& [id, m] : makes) { if (auto* e = static_cast<AActor*>(m.enemy.Get())) e->K2_DestroyActor(); spawners.erase(id); }
     hidden.clear(); makes.clear(); newcomers.clear(); stage.clear(); told.clear(); starts.clear();
-    toughness = 1;
+    toughness = sturdy = fierce = 1; sharing = false; arenaBosses.clear(); bars.clear();
     tracks.clear();
     seen.clear();
     waiting.clear();

@@ -1,8 +1,25 @@
 # What was tested, and how
 
-QDParty 0.15.1. **Everything here was tried with two to four copies of the game on one PC**, mostly by scripts that move
-the players and deal the blows. It has not been played yet by people on different PCs, and no two Steam accounts have
-connected yet. "Player 2" is a joined player. Some numbers are from earlier versions.
+**0.15.1 was played over Steam by three people for about 90 minutes.** The log of the host shows up to 0.1 % of the packets lost, about
+85 ms ping and 87 to 95 frames a second. That evening showed the faults that 0.16.0 mends: the Whale King's fight did not begin, and
+players who were down could still move and heal.
+
+**0.16.0 has not been played over the internet yet.** Everything below was tried with two to four copies of the game on one PC, mostly by
+scripts that move the players and deal the blows. "Player 2" is a joined player. Some numbers are from earlier versions.
+
+## New in 0.16.0
+
+| | |
+|---|---|
+| Down means down | for 2 s a test pushed the stick, the camera, the attack and 5 health a frame at a player who was down, with the game's input switched on again each frame: they stayed in place, faced the same way and stayed at no health. The same pushes moved a standing player |
+| Raising by holding a key | done with a real press of E. The prompt names the key set in the game's options. A blow 1.5 s into it stopped it, and it began again from nothing. The gamepad button is not tried |
+| Whale King (Dagoom) | began when the host arrived by *Go to a teammate* before anyone else, which did nothing before. With three players it went on, awake with the same health in all games, while one died and came back and while the host left and came back. It rose once instead of again and again. Health bar seen in both games |
+| The other Whale King | stayed awake for player 2 while the host was away. On 0.15.1 it fell asleep |
+| Items of your own | both players took the same weapon, each into their own save. With *shared by all* chosen by the host, each got what the other found |
+| Difficulty | an enemy's blow of 40 took 52 with two players, for host and player 2 alike, and the factor was x1.69 with three. A hit of 15 took 10 from an ordinary enemy, alike in both games |
+| Speed | 0.1 ms a frame more than 0.15.1 with four copies on one PC |
+
+## Everything else
 
 | | |
 |---|---|
@@ -20,7 +37,7 @@ connected yet. "Player 2" is a joined player. Some numbers are from earlier vers
 | Enemy attack animations in joined games | played at the moment they belong to; no failures in the test log, not yet judged by eye |
 | No hitches from the mod | about 3 ms a frame with two copies of the game sharing one PC, a third of what the same test took before 0.12.0 sped it up |
 | Teammates move smoothly | over a simulated bad connection (about 155 ms ping, jitter, 3 % loss): typically 0.2 cm from where they really were, 99 % within 1.5 cm |
-| Going down and being raised | at no health you go down for 30 s (10 s less each time, at least 10); a teammate within 2.5 m raises you in 3 s to 40 % health. If nobody does, or nobody stands, it is the game's own Game Over. Seen with player 2 down and the host raising them; the other way round is not tested |
+| Going down and being raised | at no health you go down for 30 s (10 s less each time, at least 10); a teammate within 2.5 m who holds the interact key raises you in 3 s to 40 % health. If nobody does, or nobody stands, it is the game's own Game Over. Tested with player 2 down and the host raising them |
 | Doors, gates, levers, lifts, barricades and secret walls | opened for one, opened for all; players who join later are sent what was opened and found in the session (tested with items and a chest; before 0.13.0 it got lost). Seen for one secret wall, set off by a test; the other kinds use the same path but were not each tried. Your own save records it too. Quests, shops and boss records are never shared |
 | Dying and coming back | after Game Over, Continue kept player 2 in the session; Ctrl+F8 took them back to the host, where all 102 enemies nearby matched again. Ctrl+F8 does not work within 10 s of being hurt |
 | Saves are copied to `QDPartyBackups` when a session starts | tested with a dummy save |
@@ -48,16 +65,16 @@ connected yet. "Player 2" is a joined player. Some numbers are from earlier vers
 | Menus and pickups do not pause the game while playing together | by design, not checked by hand |
 | A co-op save apart from your own | made from your save the first time, then continued. Your own save is only written up to the moment you switch, and is the current one again at the title screen or with *Return to your own save*. Tested with dummy saves |
 | Menu (F9): host, join, invite, choose the save, leave | seen in screenshots, used with real key presses. Gamepad buttons and pasting an invitation are not tried |
-| Steam invitations and playing over Steam without opening a port | the mod finds Steam and lists online friends. **No invitation has been sent and no two Steam accounts have connected yet**: only tested against a pretend Steam in the core tests |
+| Steam invitations and playing over Steam without opening a port | used for the evening with 0.15.1, by three players |
 | Poison, fire and other effects | poison, heavy, weaken, disease and knockdown from an enemy's blow reached player 2 when a test applied them; in boss fights the Whale King's knockdown and the fire of the Black Mage's skulls did so by themselves. Shots and puddles carry their effects too, seen once. Frost-like binding, curses, wounds and magic poison use the same path but were not each tried |
-| Items and chests | an item one player picks up from its place in the level goes to everyone who does not have it yet, once: tested both ways, and with both players taking the same one at the same moment. A chest opens for everyone, and each takes what is in it. What enemies drop is each player's own. `ShareItems=0` turns this off. A key that is used up on a chest is used up for everyone |
+| Items and chests, when the host shares them | an item one player picks up from its place in the level goes to everyone who does not have it yet, once: tested both ways, and with both players taking the same one at the same moment. A chest opens for everyone, and each takes what is in it. What enemies drop is each player's own. A key that is used up on a chest is used up for everyone |
 | Scenes | the skull ritual, begun by player 2, played for both, and each could skip it. Sipeha's arrival and both endings did too; skipping those is not tried. Only for players who are there too. Nobody watching a scene is attacked |
 | Going to a teammate far away (Ctrl+F8) | loads the part of the map they are in first, and waits up to a minute for it. Tested between two areas. If the teammate is gone before one gets there, one is put back where one was: tested by leaving on the way |
 
 ## Not tested
 
-- Two real PCs, a real internet connection, and Steam between two accounts.
-- A play-through by hand, and any boss beaten by hand.
+- 0.16.0 over the internet, and either Whale King fought by hand with friends.
+- A play-through to the end.
 - Four players against bosses: with four, only ordinary enemies were tried.
 - The gamepad button for marks, and gamepad buttons in the menu.
 

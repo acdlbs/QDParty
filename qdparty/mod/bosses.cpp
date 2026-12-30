@@ -268,8 +268,13 @@ void Rules::start(bool host) {
         die(STR("Kill"), FNAME_Add), reward(STR("AddXP"), FNAME_Add), even(STR("EqualizeHP"), FNAME_Add),
         fight(STR("StartFight"), FNAME_Add), bridge(STR("BndEvt__JosamiLord_Spawner_BridgeCenterTrigger_K2Node_ComponentBoundEvent_0_ActorBeginOverlapSignature__DelegateSignature"), FNAME_Add),
         book(STR("CustomEvent_0"), FNAME_Add), shield(STR("SpecialShieldBreak"), FNAME_Add), affect(STR("ApplyStatusEffectsFromDamageTick"), FNAME_Add),
+        whaleIn(STR("BndEvt__WhaleKing_Spawner_Cylinder_K2Node_ComponentBoundEvent_0_ComponentBeginOverlapSignature__DelegateSignature"), FNAME_Add),
+        stoneOut(STR("BndEvt__WhaleKing_SZ_Spawner_ArenaArea_K2Node_ComponentBoundEvent_1_ComponentEndOverlapSignature__DelegateSignature"), FNAME_Add),
+        stoneIn(STR("BndEvt__WhaleKing_SZ_Spawner_ArenaArea_K2Node_ComponentBoundEvent_2_ComponentBeginOverlapSignature__DelegateSignature"), FNAME_Add),
+        mageOut(STR("BndEvt__Boner_Black_Mage_Spawner_ArenaTrigger_K2Node_ComponentBoundEvent_1_ComponentEndOverlapSignature__DelegateSignature"), FNAME_Add),
+        defence(STR("Get Defense Damage Mult"), FNAME_Add),
         scene(STR("BeginCutscene"), FNAME_Add), counted(STR("Enemy Took Hit"), FNAME_Add), act(STR("RunAction_BP"), FNAME_Add);
-    Hook::RegisterProcessLocalScriptFunctionPreCallback([](auto&, UObject* self, FFrame& frame, void*) {
+    Hook::RegisterProcessLocalScriptFunctionPreCallback([](auto&, UObject* self, FFrame& frame, void* result) {
         Rules* r = active;
         UFunction* f = frame.Node();
         if (!r || !f || !self) return;
@@ -279,6 +284,30 @@ void Rules::start(bool host) {
         if (name == rested) { // by a player at a checkpoint; the game also does this for itself after loading
             UObject* by = frame.PreviousFrame() ? frame.PreviousFrame()->Object() : nullptr;
             if (!r->resting && by && by->GetClassPrivate()->GetName().find(STR("Checkpoint")) != StringType::npos) { r->restAsked = true; ++r->restsHeld; frame.Code() = nothing; }
+            return;
+        }
+        if (name == whaleIn || name == stoneIn || name == stoneOut) { // Enemies::arenas does this, by who is inside
+            if (r->hosting || (r->arenaFollows && r->arenaFollows(self))) { frame.Code() = nothing; return; }
+            FProperty* p = name == stoneOut ? nullptr : f->FindProperty(FName(STR("OtherActor"), FNAME_Find)); // out of the host's reach: this game's own, and the host hears of it
+            if (p && frame.Locals() && *reinterpret_cast<UObject**>(frame.Locals() + p->GetOffset_Internal()) == r->player.Get() && r->onWake) r->onWake(self, Wake::Arena);
+            return;
+        }
+        if (name == mageOut) { if (r->together) frame.Code() = nothing; return; } // one of them leaving is not all of them
+        if (name == defence) { // asked once for every hit on a player: how much of it armour lets through
+            if (r->fierce <= 1.001f || !result) return;
+            auto* asking = frame.PreviousFrame();
+            if (!asking || !asking->Node() || asking->Node()->GetNamePrivate() != hit || !asking->Locals()) return;
+            bool part = false;
+            FProperty* p = asking->Node()->FindProperty(FName(STR("Applier"), FNAME_Find));
+            UObject* by = p && p->GetSize() == 8 ? *reinterpret_cast<UObject* const*>(asking->Locals() + p->GetOffset_Internal()) : nullptr;
+            if (!r->landing && !enemyBehind(by, part)) return; // not an enemy's doing
+            static UObject* const stats = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Game/Player/PlayerStatsAndUtils.Default__PlayerStatsAndUtils_C"));
+            Call full(stats, STR("Calculate Full Defense Multiplier"));
+            full.set(STR("__WorldContext"), self);
+            if (!full.run()) return;
+            *static_cast<float*>(result) = full.get<float>(STR("Mult")) * r->fierce;
+            ++r->fiercer;
+            frame.Code() = nothing;
             return;
         }
         if (name == act) { if (r->hosting && r->onAction) r->onAction(self); return; }
@@ -367,6 +396,7 @@ void Rules::start(bool host) {
         if (name == hit) {
             UObject* me = r->player.Get();
             UObject* by = frame.PreviousFrame() ? frame.PreviousFrame()->Object() : nullptr; // whose script does the hitting
+            if (me && self == me) ++r->struck;
             if (!me || !by || self->GetClassPrivate() != me->GetClassPrivate()) return;
             bool part = false;
             UObject* enemy = enemyBehind(by, part);
@@ -400,14 +430,15 @@ void Rules::start(bool host) {
             return;
         }
         if (name == lose) {
-            if (r->exact || r->toughness <= 1.001f || (frame.PreviousFrame() && frame.PreviousFrame()->Node() && frame.PreviousFrame()->Node()->GetNamePrivate() == lose)) return;
+            if (r->exact || (r->toughness <= 1.001f && r->sturdy <= 1.001f) || (frame.PreviousFrame() && frame.PreviousFrame()->Node() && frame.PreviousFrame()->Node()->GetNamePrivate() == lose)) return;
             if (!r->hosting && !(r->followsHost && r->followsHost(self))) return;
-            if (!Enemies::inBossFight(self)) return;
+            if (!enemyClass() || !self->IsA(enemyClass())) return;
+            const float share = Enemies::inBossFight(self) ? r->toughness : r->sturdy;
             FProperty* p = f->FindProperty(FName(STR("ReceivedHPDamage"), FNAME_Find));
             float* amount = nullptr;
             for (auto* out = frame.OutParms(); out && !amount; out = out->NextOutParm) if (out->Property == p) amount = reinterpret_cast<float*>(out->PropAddr);
             if (!amount && p && !p->HasAnyPropertyFlags(CPF_OutParm) && frame.Locals()) amount = reinterpret_cast<float*>(frame.Locals() + p->GetOffset_Internal());
-            if (amount && *amount > 0) { *amount /= r->toughness; ++r->softened; }
+            if (amount && *amount > 0) { *amount /= share; ++r->softened; }
         }
     }, o);
 }
@@ -427,7 +458,7 @@ bool Rules::show(Scene::Kind kind) {
     return ok && objectProperty(me, STR("CurrentCutsceneManager"));
 }
 
-void Rules::stop() { active = nullptr; restAsked = false; toughness = 1; }
+void Rules::stop() { active = nullptr; restAsked = false; toughness = sturdy = fierce = 1; }
 
 void Rules::rest(Enemies& enemies) { enemies.bringBack(); }
 void Rules::bringSome(Enemies& enemies) {

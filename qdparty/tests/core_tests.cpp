@@ -195,6 +195,7 @@ int main() {
         using E = LastStand::Event; LastStand s; CHECK(!s.fall(0, false)); CHECK(s.fall(0, true) && s.down() && s.fall(0.1, true));
         E e = E::None; double t = 0; auto run = [&](double sec, int help, bool any) { for (const double end = t + sec; t < end && e == E::None; t += 0.05) e = s.update(t, help, any); };
         run(2, 1, true); CHECK(e == E::None && s.progress() > 0.5f); run(1.2, 1, true); CHECK(e == E::Raised && !s.down() && s.safe(t) && !s.safe(t + 3));
+        { LastStand b; double n = 0; b.fall(0, true); for (; n < 2.5; n += 0.05) b.update(n, 1, true); CHECK(b.progress() > 0.7f); b.update(n, 0, true); CHECK(b.progress() == 0.f); for (const double end = n + 2.5; n < end; n += 0.05) CHECK(b.update(n, 1, true) != E::Raised); CHECK(b.down()); } // struck: from the start
         e = E::None; t = 100; s.fall(t, true); run(19, 0, true); CHECK(e == E::None); run(2, 0, true); CHECK(e == E::Died); // less time the second time
         e = E::None; t = 200; s.fall(t, true); run(1, 0, false); CHECK(e == E::Died); // nobody left
         s.rested(); e = E::None; t = 300; s.fall(t, true); run(28, 0, true); CHECK(e == E::None);
@@ -260,11 +261,13 @@ int main() {
             for (const Effect bad : {Effect{static_cast<Effect::Kind>(Effect::Last + 1), 1}, Effect{Effect::Fire, -1}, Effect{Effect::Fire, NAN}}) { auto w = Hurt{5, {bad}}.encode(); Reader q2(w); q2.num<uint8_t>(); CHECK(!Hurt::decode(q2)); }
             ShotSpawn sh{2.5, 7, 9, 11, "/Game/Enemies/Shared/A.A_C", {1, 2, 3}, {4, 5, 6}, 17, fx}; auto w = sh.encode(); Reader q2(w); q2.num<uint8_t>(); auto v = ShotSpawn::decode(q2); CHECK(v && v->effects.size() == 3 && v->damage == 17);
             HazardSpawn hz; hz.cls = "/Game/Enemies/Shared/A.A_C"; hz.effects = std::vector<Effect>(kMaxEffects, Effect{Effect::Fire, 2}); hz.props.assign(60, {std::string(60, 'x'), HazardSpawn::Prop::Name, {}, 0, std::string(60, 'y')}); auto big2 = hz.encode(); CHECK(big2.size() <= kMaxPayload); Reader q3(big2); q3.num<uint8_t>(); auto u2 = HazardSpawn::decode(q3); CHECK(u2 && u2->effects.size() == kMaxEffects);
-            PlayerState p; p.watching = true; p.area = 77; p.look = 5; auto pb = p.encode(); Reader q4(pb); q4.num<uint8_t>(); auto p2 = PlayerState::decode(q4); CHECK(p2 && p2->watching && p2->area == 77 && p2->look == 5);
+            PlayerState p; p.watching = true; p.area = 77; p.look = 5; p.helping = 2; auto pb = p.encode(); Reader q4(pb); q4.num<uint8_t>(); auto p2 = PlayerState::decode(q4); CHECK(p2 && p2->watching && p2->area == 77 && p2->look == 5 && p2->helping == 2); p.helping = 7; pb = p.encode(); { Reader bad(pb); bad.num<uint8_t>(); CHECK(!PlayerState::decode(bad)); }
             EnemyHit eh{4, 10, 2, 7}; auto eb = eh.encode(); Reader q5(eb); q5.num<uint8_t>(); auto e2 = EnemyHit::decode(q5); CHECK(e2 && e2->special == 7); eh = {4, 0, 1, 0, 30, 20}; eb = eh.encode(); Reader q6(eb); q6.num<uint8_t>(); e2 = EnemyHit::decode(q6); CHECK(e2 && e2->amount == 0 && e2->legs == 30 && e2->horn == 20); // a parry only takes balance
             Hurt st{30}; st.flags = Hurt::Struck | Hurt::Blockable; st.from = {1, 2, 3}; auto sb = st.encode(); Reader q7(sb); q7.num<uint8_t>(); auto s2 = Hurt::decode(q7); CHECK(s2 && s2->flags == st.flags && s2->from.z == 3); st.flags = 16; sb = st.encode(); Reader q8(sb); q8.num<uint8_t>(); CHECK(!Hurt::decode(q8));
             Stage sg{3, 1, 2, false, true}; auto gb = sg.encode(); Reader q9(gb); q9.num<uint8_t>(); auto g2 = Stage::decode(q9); CHECK(g2 && !g2->special && g2->horn);
         }
+        CHECK(fierceness(1, 1.3f) == 1.f && std::abs(fierceness(2, 1.3f) - 1.3f) < 1e-5f && std::abs(fierceness(4, 1.3f) - 2.197f) < 1e-3f);
+        { EnemyBatch many; many.sturdy = 1.5f; many.fierce = 1.69f; many.sharing = true; auto on = many.encode(); { Reader x(on); x.num<uint8_t>(); auto y = EnemyBatch::decode(x); CHECK(y && y->sturdy == 1.5f && y->fierce == 1.69f && y->sharing); } many.fierce = 0.5f; on = many.encode(); Reader x(on); x.num<uint8_t>(); CHECK(!EnemyBatch::decode(x)); }
         CHECK(bossToughness(1, 0.6f) == 1.f && std::abs(bossToughness(3, 0.6f) - 2.2f) < 1e-5f);
     }
     { // invitations

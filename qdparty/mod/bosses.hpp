@@ -43,7 +43,11 @@ public:
     void stop();
     void update(Game& game, double now) { player = game.pawn(now); }
     bool together = false;                                        // someone else is playing now
-    float toughness = 1;                                          // bosses take this many times fewer damage
+    float toughness = 1, sturdy = 1;                              // bosses, and all other enemies, take this many times fewer damage
+    float fierce = 1;                                             // what enemies do to a player counts this many times
+    bool landing = false;                                         // set while a blow the host decided is dealt here
+    int struck = 0, fiercer = 0;                                  // struck: blows that met this player
+    std::function<bool(RC::Unreal::UObject* spawner)> arenaFollows; // joined: is the boss of this arena the host's?
     bool exact = false;                                           // set while passing on damage already divided
     std::function<bool(RC::Unreal::UObject* enemy)> followsHost;  // joined: is it the host's enemy?
     std::function<bool(Vec3 boss)> stillFought;                   // host: is a teammate still fighting there?

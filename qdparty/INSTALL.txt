@@ -18,6 +18,10 @@ Close the game and unzip the new version over the old one. Your settings are kep
 PLAY
 - One player hosts, and invites the others from the menu. The others accept the Steam invitation.
 - F9, "Teammates see you as": choose your character with the left and right arrows.
+- A teammate is down? Hold your interact key (E) beside them for 3 seconds. If an enemy hits you, you start over.
+- Items, chests and skills are each player's own. Doors and shortcuts open for everyone. The host can share items
+  instead: F9, "Items when you host".
+- Enemies hit harder and have more health with more players.
 - The middle mouse button (gamepad: press the right stick) marks what you look at for everyone.
 - Connection lost: it comes back by itself. After a crash: F9, "Rejoin the last game".
 - Ctrl+F7 leaves. Ctrl+F8 takes you to a teammate.

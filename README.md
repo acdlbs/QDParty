@@ -1,82 +1,125 @@
-# QDParty
+# QDParty: co-op for Queen's Domain
 
-Co-op for Queen's Domain, for up to four players. Our own mod, written from scratch.
-The download also holds [UE4SS 4.0.0](https://github.com/UE4SS-RE/RE-UE4SS/releases/tag/v4.0.0) (MIT License), the loader
-that lets the game run mods, so there is nothing else to install.
+Play Queen's Domain with up to three friends. Fight the same enemies, take on bosses side by side, and raise each other when it goes
+wrong. One download, and Steam invites: no port forwarding.
 
-**Version 0.15.1.** Tested with two to four copies of the game on one PC, **not yet by people on different PCs or over
-Steam**. [What was tested](docs/TESTED.md) has the details.
+**[Download the latest release](https://github.com/acdlbs/QueensDomainCoop-Mod/releases/latest)** · [Install](#install) ·
+[How to play](#how-to-play) · [Something wrong?](#something-wrong)
 
-## What you get
+![Two players facing Dagoom the Sea King](docs/images/boss.jpg)
 
-- **The same fight for everyone.** Enemies and bosses are in the same place with the same health, and go after any player.
-  Bosses have more health with more players.
-- **Going down instead of dying.** A teammate who stays close for 3 seconds raises you.
-- **One world.** Doors, levers, chests and items found in the level are shared. What enemies drop is your own.
-- **Resting together.** Enemies return for everyone, but not while a teammate is fighting.
-- **A co-op save of its own**, made from yours the first time. Your own save is left as it was.
-- **16 characters** to choose from, a colour for each player, and marks to point things out.
-- **Made for lag.** Movement is smoothed, your ping is shown, and a lost connection comes back by itself.
+## Features
+
+- **One shared fight.** Enemies and bosses are in the same place with the same health for everyone, and go after any of you.
+- **Down, not out.** At zero health you go down. A teammate holds the interact key beside you to raise you, and has to start over if an
+  enemy hits them.
+- **Loot of your own.** Items, chests, upgrades, skills and enemy drops are yours: nobody can take them from you. Doors, levers, lifts
+  and shortcuts open for the whole party.
+- **Harder together.** Enemies hit harder and last longer for each extra player. The host can change by how much.
+- **Rest together.** Enemies return for everyone, but not in the middle of a teammate's fight.
+- **Your save is safe.** Co-op uses its own copy of your save, and your saves are backed up before each session.
+- **16 characters** to play as, with a colour for each player and markers to point things out.
+- **Made for real connections.** Smoothed movement, visible ping, and automatic reconnecting.
+
+| | |
+|---|---|
+| ![Three players on a beach](docs/images/party.jpg) | ![Raising a teammate during a fight](docs/images/raise.jpg) |
+| ![Some of the characters](docs/images/characters.jpg) | ![The co-op menu](docs/images/menu.jpg) |
+
+*Taken in the game with test players.*
 
 ## Install
 
-Every player does this, with the same version:
+Everyone who plays needs the same version.
 
 1. Download `QDParty-<version>.zip` from the [latest release](https://github.com/acdlbs/QueensDomainCoop-Mod/releases/latest).
-2. In Steam, right-click Queen's Domain, then *Manage*, *Browse local files*. Unzip everything into the folder that opens.
-3. Start the game from Steam and load your save.
+2. In Steam, right-click Queen's Domain, then *Manage*, *Browse local files*.
+3. Close the game and unzip everything into the folder that opened.
+4. Start the game from Steam, load your save and press **F9**.
 
-**Updating:** close the game and unzip the new version over the old one. Your settings are kept.
+**Update:** unzip the new version over the old one. Your settings are kept.
 
-**Already have UE4SS there**, set up your own way? Then copy only `ue4ss\Mods\QDParty` from the zip.
+**Turn it off:** rename `dwmapi.dll` in `QueensDomain\Binaries\Win64` to `dwmapi.dll.off`. To remove it, delete that file and the
+`ue4ss` folder beside it.
 
-**Switching mods off:** rename `dwmapi.dll` in `QueensDomain\Binaries\Win64` to `dwmapi.dll.off`. Close the game before you
-start another one that has anti-cheat.
+<details>
+<summary>What is in the zip, and is it safe?</summary>
 
-## Play
+The mod, and [UE4SS 4.0.0](https://github.com/UE4SS-RE/RE-UE4SS/releases/tag/v4.0.0), the common mod loader for Unreal Engine games (MIT
+License), unchanged. The mod's whole source is here, and you can [build it yourself](qdparty/README.md#build).
 
-Press **F9** for the menu.
+An antivirus may be suspicious of `dwmapi.dll` or `UE4SS.dll`, because loading code into a game is what they do. They only load into
+Queen's Domain, which has no anti-cheat. Close it before you start a game that has.
 
-- **Host:** *Host a game*, then *Invite a Steam friend*. Or *Copy an invitation to send*.
-- **Join:** accept the Steam invitation. Or copy the one your friend sent, and choose *Join: paste a friend's invitation*.
+If you have set up UE4SS yourself, copy only `ue4ss\Mods\QDParty` from the zip.
+</details>
+
+## How to play
+
+**Host:** F9, *Host a game*, *Invite a Steam friend*.
+**Join:** accept the invitation. Or copy the one your friend sent you, then F9, *Join: paste a friend's invitation*.
+
+The player with the best connection should host. If the host closes the game, the session ends.
 
 | Key | |
 |---|---|
-| F9 | menu: host, join, invite, choose your character and your save |
-| Middle mouse button, or press the right stick | mark the enemy, item, chest or place you look at for everyone |
+| F9 | menu: host, join, invite, character, save, items |
+| Your interact key (E), held | raise a teammate who is down |
+| Middle mouse button, or press the right stick | mark what you look at for everyone |
 | Ctrl+F8 | go to a teammate. Not within 10 seconds of being hurt |
-| Ctrl+F5 / Ctrl+F6 / Ctrl+F7 | host / join the address in `qdparty.ini` / leave |
+| Ctrl+F7 | leave |
 
-The player with the best connection should host, by cable if possible: everything goes through the host.
+### What is shared, and what is yours
 
-### Without Steam
+| Everyone's | Your own |
+|---|---|
+| Enemies, bosses and their health | Items, weapons, chests and enemy drops |
+| Doors, levers, lifts, bridges, secret walls | Upgrades, skills and experience |
+| Resting at a checkpoint | Quests, shops, and which bosses your save counts as beaten |
+
+Prefer to share finds? The host can set *Items when you host* to *shared by all* in the menu: what one player finds, everyone gets.
+
+### Difficulty
+
+| Players | Enemy damage | Enemy health | Boss health |
+|---|---|---|---|
+| 2 | x1.3 | x1.5 | x1.6 |
+| 3 | x1.69 | x2 | x2.2 |
+| 4 | x2.2 | x2.5 | x2.8 |
+
+The host can change these in [`qdparty.ini`](qdparty/README.md#settings).
+
+## Something wrong?
+
+| | |
+|---|---|
+| Nothing happens on F9 | load a save first. Still nothing: is `dwmapi.dll` in `QueensDomain\Binaries\Win64`? |
+| "The host has a different version of the mod" | everyone installs the same version |
+| "No signal", then "Reconnecting" | wait: the mod tries for three minutes |
+| The game crashed | start it again, then F9, *Rejoin the last game* |
+| "Bad connection" | use a cable, stop downloads, or let somebody else host |
+| You want your own save back | F9, *Return to your own save*, after leaving. Backups are in `QDPartyBackups` |
+
+Found a bug? [Open an issue](https://github.com/acdlbs/QueensDomainCoop-Mod/issues) and say what happened, how many of you played and who
+hosted. `qdparty.log` in `ue4ss\Mods\QDParty` helps, but can hold names and a join key: take those out before you post it, and never share
+`qdparty.last`. Each start of the game begins a new log.
+
+<details>
+<summary>Playing without Steam</summary>
 
 The host sets a `Key` of 4 to 32 letters and numbers in `qdparty.ini` and needs UDP port 27800 reachable. The others set the host's
-`Address` and the same `Key`. Copy `qdparty.example.ini` in the `QDParty` mod folder to `qdparty.ini` to begin. This way the traffic
-is not encrypted, so only play with friends.
+`Address` and the same `Key`, and choose *Join the address in qdparty.ini*. Copy `qdparty.example.ini` to `qdparty.ini` to begin. This
+traffic is not encrypted, so only play this way with friends.
+</details>
 
-## When something goes wrong
+## How finished is it?
 
-| | |
-|---|---|
-| "No signal", then "Reconnecting" | wait: the mod tries for three minutes |
-| The game crashed, or it gave up | F9, *Rejoin the last game*. It works for 12 hours. A host who crashed hosts again, and the old invitations still work |
-| "The host has a different version of the mod" | everyone installs the same version |
-| "No answer from the host" | is the host still hosting? Without Steam: check the address, the key and the firewall |
-| "Bad connection" | packets are getting lost: use a cable, stop downloads, or let somebody else host |
-| Nothing happens on F9 | load a save first. If it still does nothing, `dwmapi.dll` is not in `QueensDomain\Binaries\Win64` |
-| You want your own save back | F9, *Return to your own save*, after leaving. Copies of your saves are in `QDPartyBackups` |
+Version 0.16.0. Playable, and still young: expect some rough edges. Version 0.15 was played over Steam by three people for an hour and a half. The changes in 0.16 were tested with two and three copies of the game on one PC, not yet over the internet.
+[What was tested, and known gaps](docs/TESTED.md).
 
-`qdparty.log` in the `QDParty` mod folder says what the mod did. Save it before you start the game again: each start begins a
-new one. **Do not post it in public**, as it can hold names and a join key, and never pass on `qdparty.last`, which holds the key to
-your session. Run no other co-op mod at the same time.
+## For developers
 
-## What is here
+[The mod: source, settings and build](qdparty) · [How it works](docs/HOW_IT_WORKS.md) · [Notes about the game](docs/GAME_NOTES.md) ·
+[Tools](re)
 
-| | |
-|---|---|
-| [`docs/TESTED.md`](docs/TESTED.md) | What was tested, what was not, and known gaps |
-| [`docs/HOW_IT_WORKS.md`](docs/HOW_IT_WORKS.md) | Who decides what, the network code, and lag |
-| [`qdparty`](qdparty) | The mod: source, settings, tests and build |
-| [`docs/GAME_NOTES.md`](docs/GAME_NOTES.md) | How the game itself works, as far as the mod needs it |
-| [`re`](re) | Tools for building the mod and studying the game |
+An unofficial fan project, not made or endorsed by the developers of Queen's Domain. You need your own copy of the game.

@@ -10,10 +10,13 @@ Each player runs their own full game. The mod keeps the games alike by sending w
 | Blows an enemy strikes with its own body | the host's game says that one was struck. The game of the player it hits applies armour, parry and rings, and leaves it out if that player had got away on their own screen |
 | Shots, puddles, ground waves | the game of the player they reach, by what that player saw |
 | Your hits on enemies | your game shows them at once and tells the host, who counts everybody's |
-| Going down, being raised | the game of the player who is down |
+| Going down, being raised | the game of the player who is down. It counts how long a teammate has held the key beside them, and starts again when that stops. The helper's own game decides whether a blow interrupted them |
+| How hard and tough enemies are | the host, by the number of players and its settings |
+| When a boss waiting in an arena begins | the host, by whether any player is inside |
 | Resting | the host allows or refuses it |
-| Doors, chests and items in the level | whoever opens or takes one tells the others. Something opened is never shut again by a message |
-| Drops, quests, shops, records of bosses | each game for itself |
+| Doors, levers and lifts | whoever opens one tells the others. Something opened is never shut again by a message |
+| Items and chests in the level | each game for itself, or like doors if the host shares items |
+| Drops, skills, quests, shops, records of bosses | each game for itself |
 
 A joined game switches off the AI of its own copies of the host's enemies and moves them as the host says. It keeps running
 the enemies the host is too far away to report. An enemy is known by the name of its spawner, which is the same in every game.
@@ -27,7 +30,7 @@ All traffic goes through the host. It uses Steam's relays, so nobody opens a por
 - **Unreliable messages** carry what is soon out of date: players 30 times a second; enemies 30 times a second near players and up to
   15 times further away; shots, hazards and beams. A lost one is not sent again.
 - **Reliable messages** carry what happens once: blows, deaths, animations, doors, items, stages of a boss. They arrive once and in order.
-- **Joining** needs the join key, the same version of the network protocol (now 9) and the same build of the game. A wrong key gets no answer.
+- **Joining** needs the join key, the same version of the network protocol (now 10) and the same build of the game. A wrong key gets no answer.
 - **Every message is checked** before it is used: length, ranges, and that classes are the game's own enemy assets. Only the host's word
   counts for enemies, and a player cannot speak for another.
 

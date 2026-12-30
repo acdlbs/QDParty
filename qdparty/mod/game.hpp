@@ -32,6 +32,9 @@ public:
     Took hurtLocalPlayer(double now, const Hurt& hurt, RC::Unreal::UObject* by, float& lost); // by: this game's copy of the enemy
     std::string levelName(double now);  // "" while loading
     bool pressed(double now, const wchar_t* key); // by the person at this PC, this frame; also a gamepad's
+    // The game's own action, on whatever key the player has it; and what that key is called.
+    bool holding(double now, const TCHAR* action, bool& pad);
+    std::string keyFor(double now, const TCHAR* action, bool pad);
     void takeInput(double now, bool on); // on: the player's character ignores keys
     void refresh(double now);      // what resting does for the player
     void keepRunning(double now);  // no pausing while others play
@@ -123,13 +126,23 @@ public:
     // The starts of boss fights that could not happen here yet. near_: where the players are, this one first.
     void begin(double now, const std::vector<Vec3>& near_, RC::Unreal::AActor* me, bool joined);
     int begunHere = 0;
+    std::function<void(RC::Unreal::UObject* spawner)> onArena; // host: such a fight began
     std::string trial(const std::string& what, RC::Unreal::AActor* me, Vec3 at); // for tests
     std::string wakeNearest(Vec3 to);                // for tests
     static bool inBossFight(RC::Unreal::UObject* enemy);
     std::optional<Vec3> bossFight(uint32_t level);   // where a boss is awake, if one is
     void bringBack();                                // every enemy returns, as after resting: a few each frame
     bool bringSome();
-    float toughness = 1;
+    float toughness = 1, sturdy = 1, fierce = 1; // for the size of the party: health of bosses, of the others, and the damage they do
+    bool sharing = false;
+    // Bosses that wait for a player to walk into their arena. The game notices that by the edge being crossed, which a player who
+    // arrives by going to a teammate never does, and takes one player leaving for everybody leaving. Here it goes by who is inside.
+    enum class Arena { None, Whale, StoneWhale, Mage };
+    static Arena arenaOf(RC::Unreal::UObject* spawner);
+    void arenas(double now, const std::vector<Vec3>& players, bool joined);
+    bool startArena(RC::Unreal::UObject* spawner);
+    void showBars(double now, Vec3 me, RC::Unreal::AActor* pawn); // the health bars of bosses being fought, again after this player died
+    bool follows(RC::Unreal::UObject* spawner);  // joined: is its enemy moved by the host?
     int made = 0, returned = 0, hiddenNow = 0, removed = 0;
     void scan(uint32_t level);                      // every frame: looks through a few of the game's objects
     std::vector<RC::Unreal::UObject*> all();        // every enemy known
@@ -178,7 +191,10 @@ private:
     std::map<uint32_t, Made> makes;      // joined: summoned enemies made on the host's word
     std::vector<RC::Unreal::FWeakObjectPtr> newcomers, returning;
     bool making = false;
-    double nextSummons = 0, nextMissing = 0;
+    double nextSummons = 0, nextMissing = 0, nextArenas = 0;
+    struct Waiting { RC::Unreal::FWeakObjectPtr enemy; double since = 0, tried = -1e9; bool begun = false; };
+    std::map<uint32_t, Waiting> arenaBosses;
+    std::map<uint32_t, std::pair<RC::Unreal::FWeakObjectPtr, RC::Unreal::FWeakObjectPtr>> bars; // boss, and the player whose screen has its bar
     void hide(uint32_t id, Hidden& h, bool on);
     std::map<uint32_t, RC::Unreal::FWeakObjectPtr> summoned; // made while playing without a spawner: only for choosing targets
 };
@@ -220,8 +236,8 @@ private:
 
 // Doors, levers, lifts and barricades. The game records what happens to them through one function of their common base
 // class; the same change is recorded in the other games, and the object is then told to look like its record.
-// Chests open for everyone, and what a player picks up from its place in the level everyone gets, once.
-// What enemies drop is left alone: each game drops its own.
+// Chests, and what lies in the level to be picked up, are each player's own, unless the host has chosen to share them:
+// then a chest opens for everyone, and everyone gets what one of them finds, once. What enemies drop is always each player's own.
 class World {
 public:
     ~World() { if (active == this) active = nullptr; }
@@ -242,7 +258,7 @@ public:
     std::string census();                                        // for tests
     int sent = 0, applied = 0, items = 0, owned = 0, unread = 0; // owned: a shared item this player already had
     size_t later() const { return waiting.size(); } // changes to things that are not loaded here yet
-    bool shareItems = true;
+    bool shareItems = false;
     uint32_t last = 0;
     static RC::Unreal::UClass* base();
 private:

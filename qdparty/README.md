@@ -1,6 +1,6 @@
 # The mod: source, settings and build
 
-A UE4SS 4.0.0 C++ mod, written from scratch. To install and play, see
+A UE4SS 4.0.0 C++ mod. To install and play, see
 the [main page](../README.md). See also [how it works](../docs/HOW_IT_WORKS.md) and [what was tested](../docs/TESTED.md).
 
 ## Settings
@@ -12,8 +12,10 @@ All optional. Copy [`qdparty.example.ini`](qdparty.example.ini) to `qdparty.ini`
 | `Name` | what teammates see |
 | `Look` | your character. Easier to choose in the menu |
 | `Save` | what the menu begins with: `continue` the co-op save, a `fresh` copy of yours, or the `same` save |
-| `BossHealthPerPlayer` | how much more health a boss has for each further player: `0.6` is 60 %. The host's number counts |
-| `ShareItems` | `0`: everyone finds their own items and opens their own chests |
+| `BossHealthPerPlayer` | how much more health a boss has for each further player: `0.6` is 60 %. The host's number counts, as for the next three |
+| `EnemyHealthPerPlayer` | the same for every other enemy: `0.5` |
+| `EnemyDamagePerPlayer` | how many times harder enemies hit for each further player: `1.3` is x1.3 for two players, x1.69 for three, x2.2 for four. `1` turns it off |
+| `ShareItems` | `0`: everyone finds their own items and opens their own chests. `1`: what one finds, everyone gets. Also in the menu |
 | `ShowPing` | `0` hides the ping numbers |
 | `PingKey`, `PingPad` | the buttons for marks, by the engine's names |
 | `Steam` | `0` turns Steam off |
@@ -59,5 +61,5 @@ everything was; `tools/desync.py` compares two of those files.
 
 ## Roadmap
 
-1. Play it with two people on two PCs over Steam, and fix what that shows.
-2. A real play-through to the end, with bosses fought by hand.
+1. Play 0.16 over Steam, and fix what that shows.
+2. A play-through to the end, with every boss fought by hand.

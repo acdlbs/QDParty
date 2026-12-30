@@ -1,4 +1,4 @@
-// What happens to a player whose health runs out: they go down, a standing teammate can raise them by staying close,
+// What happens to a player whose health runs out: they go down, a standing teammate can raise them by holding a key,
 // and they die for real when nobody does in time or nobody is left standing.
 #pragma once
 #include <algorithm>
@@ -9,7 +9,7 @@ class LastStand {
 public:
     enum class Event { None, Raised, Died };
     double firstTime = 30, lessEachTime = 10, leastTime = 10; // seconds to be raised; every fall leaves less
-    double raiseTime = 3;                                     // seconds a teammate has to stay
+    double raiseTime = 3;                                     // seconds a teammate has to hold on, without a break
     double mercy = 2;                                         // seconds nothing can hurt a player just raised
     float raisedHealth = 0.4f;                                // share of full health
 
@@ -26,7 +26,7 @@ public:
         const double dt = std::clamp(now - last, 0.0, 0.25);
         last = now;
         if (helpers > 0) { done += dt * (1 + 0.5 * (helpers - 1)); at += dt; } // the clock waits while someone helps
-        else done = std::max(0.0, done - dt);
+        else done = 0; // let go, or struck: from the start again
         if (done >= raiseTime) { isDown = false; safeUntil = now + mercy; return Event::Raised; }
         if (!anyoneStanding || now - at >= time) { isDown = false; return Event::Died; }
         return Event::None;

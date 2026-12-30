@@ -11,17 +11,26 @@ public:
     LastStand rule;
     ~Mortality() { if (active == this) active = nullptr; }
     void start();
-    void stop(Game& game, double now);
+    void stop();
+    void watch(RC::Unreal::UObject* pawn); // for the menu, also without a session
     LastStand::Event update(Game& game, double now, bool anyoneStanding, int helpers); // every frame
+    // What this player can do now. Down: nothing at all. Busy: only look around, while raising someone.
+    bool busy = false, menu = false;
+    bool raiseHere = false; // someone lies here: the key for using things raises them instead
     int held = 0; // deaths held back
+    std::string push(RC::Unreal::UObject* pawn, bool fall); // for tests: what keys, mouse and pad would do; or the end of this player's health
+    int refused = 0; // key presses and movements that did nothing because of that
 private:
     static inline Mortality* active = nullptr;
-    bool hooked = false, standing = false, letDie = false, locked = false;
+    bool hooked = false, playing = false, standing = false, letDie = false, still = false;
     double clock = 0;
     RC::Unreal::FWeakObjectPtr player;
     RC::Unreal::UFunction* kill = nullptr;
     bool holdBack(RC::Unreal::UObject* who);
-    void lock(Game& game, double now, bool on);
+    enum class Input { Other, Look, Move, Act, Use };
+    static Input kindOf(RC::Unreal::UFunction* f);
+    bool refuses(RC::Unreal::UObject* who, RC::Unreal::UFunction* f) const;
+    void stand(RC::Unreal::UObject* who);
 };
 
 // Names, health and prompts, drawn with the game's own HUD.

@@ -38,6 +38,7 @@ struct PlayerState {
     float yaw = 0, pitch = 0, health = 0, maxHealth = 0;
     bool down = false;  // waiting for a teammate
     float raise = 0;    // how far a teammate has got, 0 to 1
+    uint8_t helping = kNobody; // the player this one is raising
     bool falling = false;
     uint32_t attacks = 0; // counts up with every attack
     bool watching = false; // a cutscene: nothing can hurt them
@@ -46,13 +47,13 @@ struct PlayerState {
     uint8_t look = 0;      // which character stands for them: a place in the list of looks
     Bytes encode() const {
         Writer w; w.num(static_cast<uint8_t>(Msg::PlayerState)); w.num(sent); w.num(level); w.vec(pos); w.vec(vel);
-        w.num(yaw); w.num(pitch); w.num(health); w.num(maxHealth); w.num(static_cast<uint8_t>(down)); w.num(raise); w.num(static_cast<uint8_t>(falling)); w.num(attacks); w.num(static_cast<uint8_t>(watching)); w.num(area); w.num(look); w.num(ping); return w.out;
+        w.num(yaw); w.num(pitch); w.num(health); w.num(maxHealth); w.num(static_cast<uint8_t>(down)); w.num(raise); w.num(static_cast<uint8_t>(falling)); w.num(attacks); w.num(static_cast<uint8_t>(watching)); w.num(area); w.num(look); w.num(ping); w.num(helping); return w.out;
     }
     static std::optional<PlayerState> decode(Reader& r) {
         PlayerState s; s.sent = r.num<double>(); s.level = r.num<uint32_t>(); s.pos = r.vec(); s.vel = r.vec();
         s.yaw = r.num<float>(); s.pitch = r.num<float>(); s.health = r.num<float>(); s.maxHealth = r.num<float>();
-        s.down = r.num<uint8_t>() != 0; s.raise = r.num<float>(); s.falling = r.num<uint8_t>() != 0; s.attacks = r.num<uint32_t>(); s.watching = r.num<uint8_t>() != 0; s.area = r.num<uint32_t>(); s.look = r.num<uint8_t>(); s.ping = r.num<uint16_t>();
-        if (!r.done() || !sane(s.pos) || !sane(s.vel)) return std::nullopt;
+        s.down = r.num<uint8_t>() != 0; s.raise = r.num<float>(); s.falling = r.num<uint8_t>() != 0; s.attacks = r.num<uint32_t>(); s.watching = r.num<uint8_t>() != 0; s.area = r.num<uint32_t>(); s.look = r.num<uint8_t>(); s.ping = r.num<uint16_t>(); s.helping = r.num<uint8_t>();
+        if (!r.done() || !sane(s.pos) || !sane(s.vel) || (s.helping >= 4 && s.helping != kNobody)) return std::nullopt;
         return s;
     }
 };
@@ -110,10 +111,13 @@ struct EnemyBatch {
     double sent = 0;
     uint32_t level = 0;
     float toughness = 1; // bosses take this many times fewer damage, for the size of the party
+    float sturdy = 1;    // the same for every other enemy
+    float fierce = 1;    // what enemies do to players counts this many times
+    bool sharing = false; // what a player picks up everybody gets
     std::array<uint32_t, 4> counted{}; // for each player: how many of their hits the health below has in it
     std::vector<Enemy> enemies;
     Bytes encode() const {
-        Writer w; w.num(static_cast<uint8_t>(Msg::Enemies)); w.num(sent); w.num(level); w.num(toughness); for (const auto c : counted) w.num(c);
+        Writer w; w.num(static_cast<uint8_t>(Msg::Enemies)); w.num(sent); w.num(level); w.num(toughness); w.num(sturdy); w.num(fierce); w.num(static_cast<uint8_t>(sharing)); for (const auto c : counted) w.num(c);
         const size_t n = std::min(enemies.size(), kMax); w.num(static_cast<uint8_t>(n));
         for (size_t i = 0; i < n; ++i) {
             const auto& e = enemies[i];
@@ -122,8 +126,8 @@ struct EnemyBatch {
         return w.out;
     }
     static std::optional<EnemyBatch> decode(Reader& r) {
-        EnemyBatch b; b.sent = r.num<double>(); b.level = r.num<uint32_t>(); b.toughness = r.num<float>(); for (auto& c : b.counted) c = r.num<uint32_t>(); const size_t n = r.num<uint8_t>();
-        if (!r.ok || n > kMax || !(b.toughness >= 1 && b.toughness <= 10)) return std::nullopt;
+        EnemyBatch b; b.sent = r.num<double>(); b.level = r.num<uint32_t>(); b.toughness = r.num<float>(); b.sturdy = r.num<float>(); b.fierce = r.num<float>(); b.sharing = r.num<uint8_t>() != 0; for (auto& c : b.counted) c = r.num<uint32_t>(); const size_t n = r.num<uint8_t>();
+        if (!r.ok || n > kMax || !(b.toughness >= 1 && b.toughness <= 10) || !(b.sturdy >= 1 && b.sturdy <= 10) || !(b.fierce >= 1 && b.fierce <= 30)) return std::nullopt;
         for (size_t i = 0; i < n; ++i) {
             Enemy e; e.id = r.num<uint32_t>(); e.pos = r.vec(); e.yaw = r.num<int16_t>() / 180.f; const auto f = r.num<uint8_t>(); e.dead = f & 1; e.awake = f & 2; e.boss = f & 4; e.absent = f & 8; e.hp = r.num<float>();
             if (!r.ok || !sane(e.pos)) return std::nullopt;
@@ -430,8 +434,8 @@ struct Rest {
 // fight goes to everyone, because doors, music and helpers belong to each game's own copy of it.
 struct Wake {
     // Enemy: its spawner woke it. Spawner: that was switched on. Fight, Bridge, Book: the starts some bosses have
-    // of their own. Shield: the last boss's shield was broken.
-    enum Kind : uint8_t { Enemy, Spawner, Fight, Bridge, Book, Shield, Last = Shield };
+    // of their own. Shield: the last boss's shield was broken. Arena: a player is where this boss waits for one.
+    enum Kind : uint8_t { Enemy, Spawner, Fight, Bridge, Book, Shield, Arena, Last = Arena };
     uint32_t level = 0, id = 0; // id: the spawner
     Kind kind = Enemy;
     Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::Wake)); w.num(level); w.num(id); w.num(static_cast<uint8_t>(kind)); return w.out; }
@@ -459,5 +463,8 @@ struct Scene {
 
 // How many times fewer damage a boss takes with this many players. Below the number of players, so that a party
 // still wins faster than one player would.
+// How much more the damage of enemies counts: times this for every further player.
+inline float fierceness(int players, float perPlayer) { return std::pow(std::clamp(perPlayer, 1.f, 3.f), static_cast<float>(std::clamp(players, 1, 4) - 1)); }
+// How many times the health of enemies counts: this much more for every further player.
 inline float bossToughness(int players, float perPlayer) { return 1.f + std::clamp(perPlayer, 0.f, 2.f) * static_cast<float>(std::clamp(players, 1, 4) - 1); }
 } // namespace qdp
