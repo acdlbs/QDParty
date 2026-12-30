@@ -32,9 +32,6 @@ wrong. One download, and Steam invites: no port forwarding.
 
 ![The 16 characters](docs/images/characters.jpg)
 
-*All pictures are from the game with the mod running. The fights were staged with test players, most of them seen through the eyes of a third
-player.*
-
 ## Install
 
 Everyone who plays needs the same version.
@@ -121,7 +118,7 @@ traffic is not encrypted, so only play this way with friends.
 
 ## How finished is it?
 
-Version 0.17.0. Playable, and still young: expect some rough edges. Version 0.15 was played over Steam by three people for an hour and a half. The changes since then were tested with two and three copies of the game on one PC, not yet over the internet.
+Version 0.17.0. Playable, and still young: expect some rough edges.
 [What was tested, and known gaps](docs/TESTED.md).
 
 ## For developers
