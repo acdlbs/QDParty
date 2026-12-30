@@ -11,6 +11,7 @@ Each player runs their own full game. The mod keeps the games alike by sending w
 | Shots, puddles, ground waves | the game of the player they reach, by what that player saw |
 | Your hits on enemies | your game shows them at once and tells the host, who counts everybody's |
 | Going down, being raised | the game of the player who is down. It counts how long a teammate has held the key beside them, and starts again when that stops. The helper's own game decides whether a blow interrupted them |
+| What a player throws or shoots | that player's own game: whom it hits, and what it does. The others are sent its path and make the same object, only for show. Every script of that object that is not known to be only for looks is refused, and so is any damage by it |
 | How hard and tough enemies are | the host, by the number of players and its settings |
 | When a boss waiting in an arena begins | the host, by whether any player is inside |
 | Resting | the host allows or refuses it |
@@ -30,7 +31,7 @@ All traffic goes through the host. It uses Steam's relays, so nobody opens a por
 - **Unreliable messages** carry what is soon out of date: players 30 times a second; enemies 30 times a second near players and up to
   15 times further away; shots, hazards and beams. A lost one is not sent again.
 - **Reliable messages** carry what happens once: blows, deaths, animations, doors, items, stages of a boss. They arrive once and in order.
-- **Joining** needs the join key, the same version of the network protocol (now 10) and the same build of the game. A wrong key gets no answer.
+- **Joining** needs the join key, the same version of the network protocol (now 11) and the same build of the game. A wrong key gets no answer.
 - **Every message is checked** before it is used: length, ranges, and that classes are the game's own enemy assets. Only the host's word
   counts for enemies, and a player cannot speak for another.
 

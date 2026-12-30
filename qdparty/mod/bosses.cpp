@@ -1,4 +1,5 @@
 #include "bosses.hpp"
+#include "throws.hpp"
 #include "reflect.hpp"
 #include <Unreal/FFrame.hpp>
 #include <Unreal/Hooks/Hooks.hpp>
@@ -280,6 +281,7 @@ void Rules::start(bool host) {
         if (!r || !f || !self) return;
         // Return at once instead of running the script: EX_Return, EX_Nothing, EX_EndOfScript.
         static uint8 nothing[] = {0x04, 0x0B, 0x53, 0x53};
+        if (Throws::refuses(self, frame)) { frame.Code() = nothing; return; }
         const FName name = f->GetNamePrivate();
         if (name == rested) { // by a player at a checkpoint; the game also does this for itself after loading
             UObject* by = frame.PreviousFrame() ? frame.PreviousFrame()->Object() : nullptr;

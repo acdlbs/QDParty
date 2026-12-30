@@ -1637,6 +1637,7 @@ void Shots::begin(UObject* o) {
     static UClass* base = nullptr; // loaded together with the first enemy that shoots
     if (!base) base = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Game/Enemies/Shared/Enemy_Projectile_Base.Enemy_Projectile_Base_C"));
     if (base && o->GetClassPrivate()->IsChildOf(base)) begun.push_back(FWeakObjectPtr(o));
+    else if (onOther) onOther(o);
 }
 
 namespace {

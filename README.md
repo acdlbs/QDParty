@@ -6,13 +6,14 @@ wrong. One download, and Steam invites: no port forwarding.
 **[Download the latest release](https://github.com/acdlbs/QueensDomainCoop-Mod/releases/latest)** · [Install](#install) ·
 [How to play](#how-to-play) · [Something wrong?](#something-wrong)
 
-![Two players facing Dagoom the Sea King](docs/images/boss.jpg)
+![Two players fighting a dragon](docs/images/dragon.jpg)
 
 ## Features
 
 - **One shared fight.** Enemies and bosses are in the same place with the same health for everyone, and go after any of you.
 - **Down, not out.** At zero health you go down. A teammate holds the interact key beside you to raise you, and has to start over if an
   enemy hits them.
+- **See everything your friends do.** Swings, thrown knives, axes, bombs and fireballs, gun shots: all of it shows up in your game too.
 - **Loot of your own.** Items, chests, upgrades, skills and enemy drops are yours: nobody can take them from you. Doors, levers, lifts
   and shortcuts open for the whole party.
 - **Harder together.** Enemies hit harder and last longer for each extra player. The host can change by how much.
@@ -23,10 +24,16 @@ wrong. One download, and Steam invites: no port forwarding.
 
 | | |
 |---|---|
-| ![Three players on a beach](docs/images/party.jpg) | ![Raising a teammate during a fight](docs/images/raise.jpg) |
-| ![Some of the characters](docs/images/characters.jpg) | ![The co-op menu](docs/images/menu.jpg) |
+| ![A bomb goes off around the Queen](docs/images/queen.jpg) | ![Raising a teammate in front of the dragon](docs/images/raise.jpg) |
+| ![Throwing a fireball under the dragon](docs/images/fireball.jpg) | ![The bridge lord caught in an explosion](docs/images/lord.jpg) |
+| ![The Whale King stepping on a bomb](docs/images/whale.jpg) | ![Dodging the Queen's beams](docs/images/beams.jpg) |
 
-*Taken in the game with test players.*
+**Pick who you are.** Your friends see you as one of these:
+
+![The 16 characters](docs/images/characters.jpg)
+
+*All pictures are from the game with the mod running. The fights were staged with test players, most of them seen through the eyes of a third
+player.*
 
 ## Install
 
@@ -114,7 +121,7 @@ traffic is not encrypted, so only play this way with friends.
 
 ## How finished is it?
 
-Version 0.16.0. Playable, and still young: expect some rough edges. Version 0.15 was played over Steam by three people for an hour and a half. The changes in 0.16 were tested with two and three copies of the game on one PC, not yet over the internet.
+Version 0.17.0. Playable, and still young: expect some rough edges. Version 0.15 was played over Steam by three people for an hour and a half. The changes since then were tested with two and three copies of the game on one PC, not yet over the internet.
 [What was tested, and known gaps](docs/TESTED.md).
 
 ## For developers

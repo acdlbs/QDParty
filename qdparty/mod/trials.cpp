@@ -5,6 +5,7 @@
 #include <Unreal/Property/FArrayProperty.hpp>
 
 namespace qdp {
+float* shotDamage(UObject* shot);
 namespace {
 std::string plain(const StringType& s) { return std::string(s.begin(), s.end()); }
 Vec3 placeOf(UObject* o) { // also in a part of the map that is not shown, where the engine itself says 0,0,0
@@ -52,6 +53,24 @@ void tryGoOn(AActor* me) {
     me->K2_SetActorLocation(toUnreal(way.to), false, hit, true);
 }
 
+bool tryFind(const std::string& word, Vec3 near_, Vec3& at) {
+    static FWeakObjectPtr last; static std::string lastWord; static double looked = -1e9;
+    if (word != lastWord || !last.Get() && seconds() - looked > 0.5) {
+        looked = seconds(); lastWord = word;
+        UObject* o = closest(STR("EnemyBase_C"), near_, [&](UObject* x) { return has(x, word) && !flag(x, STR("bDead")); });
+        last = o ? FWeakObjectPtr(o) : FWeakObjectPtr();
+    }
+    if (UObject* o = last.Get()) { at = toVec(static_cast<AActor*>(o)->K2_GetActorLocation()); return true; }
+    return false;
+}
+void tryHide(AActor* me) {
+    if (auto* h = valueOf<bool>(me, STR("ShouldHideHUD"))) *h = true;
+    Call(me, STR("SetActorHiddenInGame")).set(STR("bNewHidden"), true).run();
+    Call(me, STR("SetActorEnableCollision")).set(STR("bNewActorEnableCollision"), false).run();
+    if (UObject* m = objectProperty(me, STR("CharacterMovement"))) Call(m, STR("SetMovementMode")).set(STR("NewMovementMode"), uint8_t{5}).set(STR("NewCustomMode"), uint8_t{0}).run();
+    std::vector<UObject*> parts; UObjectGlobals::FindAllOf(STR("Actor"), parts);
+    for (auto* o : parts) if (UObject* by = objectProperty(o, STR("Owner")); by == me) Call(o, STR("SetActorHiddenInGame")).set(STR("bNewHidden"), true).run();
+}
 std::string tryOut(const std::string& all, AActor* me, Vec3 at) {
     const auto space = all.find(' ');
     const std::string what = all.substr(0, space), arg = space == std::string::npos ? "" : all.substr(space + 1);
@@ -137,6 +156,28 @@ std::string tryOut(const std::string& all, AActor* me, Vec3 at) {
         if (FProperty* p = apply->FindProperty(FName(STR("Applier"), FNAME_Add))) *reinterpret_cast<UObject**>(b.data() + p->GetOffset_Internal()) = by;
         body->ProcessEvent(apply, b.data());
         return "hit a teammate's body with " + plain(make->GetName());
+    }
+    if (what == "throw") { // <class path below /Game/Items/Weapons, without the _C>: by the game's own function for it
+        const auto path = "/Game/Items/Weapons/" + arg + "." + arg.substr(arg.rfind('/') + 1) + "_C";
+        UObject* c = loadAsset(StringType(path.begin(), path.end()).c_str());
+        const auto strong = [&](AActor* one) { // a new save's knives do next to nothing: enough to count hits by
+            std::vector<UObject*> made; if (one) made.push_back(one); else UObjectGlobals::FindAllOf(c->GetName().c_str(), made);
+            for (auto* o : made) if (objectProperty(o, STR("Owner")) == me) if (float* d = shotDamage(o)) *d = 200;
+        };
+        if (arg.starts_with("Daggers/")) { const bool ok = c && Call(me, STR("FireDagger")).set(STR("Class"), c).run(); if (ok) strong(nullptr); return (ok ? "threw" : "could not throw") + tail; }
+        // The others as the weapons' own scripts do it
+        UObject* camera = objectProperty(me, STR("FirstPersonCamera"));
+        Call from(camera, STR("K2_GetComponentToWorld"));
+        if (!c || !from.run()) return "could not throw" + tail;
+        const auto where_ = from.get<Transform>(STR("ReturnValue"));
+        Call begin(gameplayStatics(), STR("BeginDeferredActorSpawnFromClass"));
+        begin.set(STR("WorldContextObject"), static_cast<UObject*>(me)).set(STR("ActorClass"), c).set(STR("SpawnTransform"), where_).set(STR("CollisionHandlingOverride"), uint8_t{1}).set(STR("Owner"), static_cast<UObject*>(me));
+        AActor* a = begin.run() ? begin.get<AActor*>(STR("ReturnValue")) : nullptr;
+        if (!a) return "could not throw" + tail;
+        if (std::vector<UObject*> curves; settingOf(a, STR("TravelDistanceDamageCurve"))) { UObjectGlobals::FindAllOf(STR("CurveFloat"), curves); if (curves.empty()) return "no curve" + tail; setObject(a, STR("TravelDistanceDamageCurve"), curves[0]); }
+        setObject(a, STR("Instigator"), me);
+        strong(a);
+        return (Call(gameplayStatics(), STR("FinishSpawningActor")).set(STR("Actor"), a).set(STR("SpawnTransform"), where_).run() ? "threw" : "could not throw") + tail;
     }
     if (what == "call") { // <class> <function>: on the nearest one
         const auto cut = arg.find(' '); const std::string cls = arg.substr(0, cut), fn = cut == std::string::npos ? "" : arg.substr(cut + 1);

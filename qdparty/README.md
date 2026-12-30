@@ -61,5 +61,5 @@ everything was; `tools/desync.py` compares two of those files.
 
 ## Roadmap
 
-1. Play 0.16 over Steam, and fix what that shows.
+1. Play 0.17 over Steam, and fix what that shows.
 2. A play-through to the end, with every boss fought by hand.

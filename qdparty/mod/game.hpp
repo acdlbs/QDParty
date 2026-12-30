@@ -223,6 +223,7 @@ private:
     struct Copy { Copy() { motion.fastest = 1e6f; } ShotSpawn spawn; Interpolator motion; double end = 0; bool made = false; double released = 0; float nearest = 1e9f; RC::Unreal::FWeakObjectPtr actor; };
 public:
     std::function<void(RC::Unreal::UObject*)> onEnemy; // an enemy was made
+    std::function<void(RC::Unreal::UObject*)> onOther; // something else was, that is no enemy's shot
 private:
     static inline Shots* active = nullptr;
     bool hosting = false, making = false, hooked = false;

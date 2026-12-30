@@ -11,7 +11,7 @@ namespace qdp {
 constexpr float kWorldLimit = 4'000'000.f; // 40 km: anything further is a bad packet
 inline bool sane(Vec3 v) { return std::abs(v.x) < kWorldLimit && std::abs(v.y) < kWorldLimit && std::abs(v.z) < kWorldLimit; }
 
-enum class Msg : uint8_t { PlayerState = 1, ShotSpawn, ShotStates, ShotEnd, Enemies, Hurt, EnemyHit, EnemyAnim, WorldChange, HazardSpawn, HazardStates, HazardEnd, Summon, Rest, Wake, Stage, Scene, BeamBegin, BeamStates, BeamEnd, Ping };
+enum class Msg : uint8_t { PlayerState = 1, ShotSpawn, ShotStates, ShotEnd, Enemies, Hurt, EnemyHit, EnemyAnim, WorldChange, HazardSpawn, HazardStates, HazardEnd, Summon, Rest, Wake, Stage, Scene, BeamBegin, BeamStates, BeamEnd, Ping, Thrown, ThrownStates, ThrownEnd };
 constexpr uint8_t kNobody = 255; // no player in particular
 
 // What a hit does besides its damage. Every one is something the game does to its own player.
@@ -101,6 +101,41 @@ struct ShotEnd {
     uint32_t id = 0;
     Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::ShotEnd)); w.num(sent); w.num(id); return w.out; }
     static std::optional<ShotEnd> decode(Reader& r) { ShotEnd e; e.sent = r.num<double>(); e.id = r.num<uint32_t>(); if (!r.done()) return std::nullopt; return e; }
+};
+
+// What a player threw or shot, for the others to look at. It does nothing to anyone in their games: whom it hits is that player's own affair.
+struct Thrown {
+    double sent = 0;
+    uint32_t id = 0, level = 0;
+    std::string cls; // Blueprint class path; must be one of the game's weapons
+    Vec3 pos, vel;
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::Thrown)); w.num(sent); w.num(id); w.num(level); w.str(cls, 200); w.vec(pos); w.vec(vel); return w.out; }
+    static bool allowedClass(const std::string& c) {
+        return c.starts_with("/Game/Items/Weapons/") && c.ends_with("_C") && c.find("..") == std::string::npos &&
+               std::all_of(c.begin(), c.end(), [](unsigned char ch) { return std::isalnum(ch) || ch == '/' || ch == '_' || ch == '.' || ch == '-'; });
+    }
+    static std::optional<Thrown> decode(Reader& r) {
+        Thrown t; t.sent = r.num<double>(); t.id = r.num<uint32_t>(); t.level = r.num<uint32_t>(); t.cls = r.str(200); t.pos = r.vec(); t.vel = r.vec();
+        if (!r.done() || !sane(t.pos) || !sane(t.vel) || !allowedClass(t.cls)) return std::nullopt;
+        return t;
+    }
+};
+// Where they are: like the host's shots, under another name.
+struct ThrownStates : ShotStates {
+    Bytes encode() const { auto out = ShotStates::encode(); out[0] = static_cast<uint8_t>(Msg::ThrownStates); return out; }
+};
+struct ThrownEnd {
+    enum How : uint8_t { Gone, Landed, Struck, Last = Struck }; // Landed: in a wall or on the ground. Struck: somebody
+    double sent = 0;
+    uint32_t id = 0;
+    How how = Gone;
+    Vec3 pos, rot; // rot: pitch, yaw, roll
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::ThrownEnd)); w.num(sent); w.num(id); w.num(static_cast<uint8_t>(how)); w.vec(pos); w.vec(rot); return w.out; }
+    static std::optional<ThrownEnd> decode(Reader& r) {
+        ThrownEnd e; e.sent = r.num<double>(); e.id = r.num<uint32_t>(); const auto how = r.num<uint8_t>(); e.pos = r.vec(); e.rot = r.vec();
+        if (!r.done() || how > Last || !sane(e.pos) || !sane(e.rot)) return std::nullopt;
+        e.how = static_cast<How>(how); return e;
+    }
 };
 
 // Where the host's enemies are. An enemy is named by its spawner, which the level places alike in every game.

@@ -4,8 +4,15 @@
 85 ms ping and 87 to 95 frames a second. That evening showed the faults that 0.16.0 mends: the Whale King's fight did not begin, and
 players who were down could still move and heal.
 
-**0.16.0 has not been played over the internet yet.** Everything below was tried with two to four copies of the game on one PC, mostly by
+**0.16.0 and 0.17.0 have not been played over the internet yet.** Everything below was tried with two to four copies of the game on one PC, mostly by
 scripts that move the players and deal the blows. "Player 2" is a joined player. Some numbers are from earlier versions.
+
+## New in 0.17.0
+
+| | |
+|---|---|
+| Seeing what teammates throw and shoot | 12 kinds of throwing weapons and 14 kinds of shots, each by the host and by player 2: every one was made in the other game, in 1 ms at most, and ended without a crash. Watched on screen: axes, knives, ring blades, bombs, fireballs and hammers. A ring blade that comes back is gone once it is caught. Thrown by the game's own function for it, started by a test, not by the throw button |
+| A thrown weapon hurts once | throws of 200 damage at the green dragon with two players: each one that hit took 125 (200 / 1.6), once, alike in both games, whether the host or player 2 threw |
 
 ## New in 0.16.0
 
@@ -73,7 +80,7 @@ scripts that move the players and deal the blows. "Player 2" is a joined player.
 
 ## Not tested
 
-- 0.16.0 over the internet, and either Whale King fought by hand with friends.
+- 0.16.0 or 0.17.0 over the internet, and either Whale King fought by hand with friends.
 - A play-through to the end.
 - Four players against bosses: with four, only ordinary enemies were tried.
 - The gamepad button for marks, and gamepad buttons in the menu.

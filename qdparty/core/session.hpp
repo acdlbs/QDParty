@@ -24,7 +24,7 @@ public:
 
 constexpr int kMaxPlayers = 4;
 constexpr size_t kMaxPayload = 1100;
-constexpr uint16_t kProtocol = 10;
+constexpr uint16_t kProtocol = 11;
 
 class Session {
 public:

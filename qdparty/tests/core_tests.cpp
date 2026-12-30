@@ -224,6 +224,15 @@ int main() {
         ShotStates b; b.sent = 3; for (uint32_t k = 0; k < ShotStates::kMax; ++k) b.shots.push_back({k, {float(k), 0, 0}, {}}); auto e = b.encode(); Reader q(e); q.num<uint8_t>(); auto u = ShotStates::decode(q);
         CHECK(u && u->shots.size() == ShotStates::kMax && u->shots[9].pos.x == 9 && e.size() < 1200);
     }
+    { // what players throw
+        Thrown t{2.5, 7, 9, "/Game/Items/Weapons/Daggers/A.A_C", {1, 2, 3}, {4, 5, 6}}; auto d = t.encode(); Reader r(d); CHECK(r.num<uint8_t>() == static_cast<uint8_t>(Msg::Thrown)); auto o = Thrown::decode(r);
+        CHECK(o && o->sent == 2.5 && o->id == 7 && o->level == 9 && o->pos.z == 3 && o->vel.z == 6 && o->cls == t.cls);
+        for (const char* bad : {"/Game/Enemies/Queen/Queen_Orb_Projectile.Queen_Orb_Projectile_C", "/Game/Items/Weapons/../A.A_C", "/Script/Engine.Actor", ""}) { t.cls = bad; auto x = t.encode(); Reader q(x); q.num<uint8_t>(); CHECK(!Thrown::decode(q)); }
+        d.pop_back(); Reader cut(d); cut.num<uint8_t>(); CHECK(!Thrown::decode(cut));
+        ThrownStates b; b.shots.push_back({3, {1, 0, 0}, {}}); auto e = b.encode(); Reader q(e); CHECK(q.num<uint8_t>() == static_cast<uint8_t>(Msg::ThrownStates)); auto u = ShotStates::decode(q); CHECK(u && u->shots.size() == 1 && u->shots[0].id == 3);
+        ThrownEnd z{4, 7, ThrownEnd::Struck, {1, 2, 3}, {10, 20, 30}}; auto g = z.encode(); Reader p(g); p.num<uint8_t>(); auto v = ThrownEnd::decode(p); CHECK(v && v->how == ThrownEnd::Struck && v->rot.y == 20 && v->pos.x == 1);
+        g[13] = 9; Reader wrong(g); wrong.num<uint8_t>(); CHECK(!ThrownEnd::decode(wrong));
+    }
     { // a homing shot over a connection of 40-130 ms with 5 % lost, shown in the host's time: on its path all the way
         std::mt19937 rng(9); std::uniform_real_distribution<> u(0, 1); struct P { double due, sent; Vec3 pos, vel; }; std::vector<P> net; std::vector<Vec3> truth;
         Vec3 pos{0, 0, 0}, vel{800, 0, 0}, target{3000, 2500, 0}; const float dt = 1 / 120.f;

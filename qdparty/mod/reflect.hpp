@@ -70,6 +70,8 @@ std::vector<Effect> effectsIn(const uint8_t* damage, UStruct* type);  // of one 
 std::vector<Effect> effectsOf(UObject* o, const TCHAR* setting);      // of the damage struct in this property
 void addEffects(std::vector<Effect>& to, const std::vector<Effect>& more);
 void tryGoOn(AActor* me); // for tests, every frame
+bool tryFind(const std::string& word, Vec3 near_, Vec3& at); // for tests: the nearest living enemy with this in its name
+void tryHide(AActor* me);                                       // for tests: this player is only a camera
 std::string tryOut(const std::string& what, AActor* me, Vec3 at); // for tests
 float amountIn(const uint8_t* damage, UStruct* type);
 uint8_t flagsIn(const uint8_t* damage, UStruct* type);                // Hurt::Flag; Struck only if armour counts against it
