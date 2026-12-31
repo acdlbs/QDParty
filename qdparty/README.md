@@ -50,6 +50,12 @@ Visual Studio 2022 with C++, and Python 3.
   PolyHook_2_0 at the commit UE4SS names.
 - `package.ps1` makes the zip for players, with UE4SS inside. It only takes UE4SS's official zip.
 
+### Releasing
+
+1. Add a `## 0.18.0` section to [`CHANGELOG.md`](../CHANGELOG.md), and change "Version ..." in the main README.
+2. Commit, then `git tag v0.18.0` and `git push origin main v0.18.0`.
+3. [The workflow](../.github/workflows/release.yml) tests, builds and packs it, and publishes the zip on GitHub and Nexus Mods.
+
 Whenever a message changes, raise `kProtocol` in `core/session.hpp`, or games of different versions will misread each other.
 
 ## Testing with several copies on one PC

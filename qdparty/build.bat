@@ -2,7 +2,8 @@
 rem Builds build\main.dll. Set QDP_DEPS to the folder with RE-UE4SS (v4.0.0) and probe\ (see README), and
 rem QDP_UE4SS_DLL to the installed UE4SS.dll the mod will run with.
 setlocal enabledelayedexpansion
-call "%ProgramFiles%\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" >nul
+for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -products * -version [17^,18^) -latest -property installationPath`) do set "VS=%%i"
+call "!VS!\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
 cd /d %~dp0
 if not exist build mkdir build
 if not defined QDP_DEPS set QDP_DEPS=%~dp0..\..\deps

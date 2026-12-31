@@ -1,0 +1,127 @@
+# Pushing a tag such as v0.18.0 tests, builds and packs the mod, then publishes the zip on GitHub and Nexus Mods.
+# Started by hand (Actions > Release > Run workflow) it only makes the zip, and publishes nothing.
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      QDP_DEPS: ${{ github.workspace }}\deps
+      QDP_UE4SS_DLL: ${{ github.workspace }}\ue4ss\ue4ss\UE4SS.dll
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Version and notes
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=${GITHUB_REF_NAME#v}
+            bash .github/scripts/notes.sh "$version" > notes.md
+            grep -qF "Version $version." README.md || { echo "README.md does not say \"Version $version.\""; exit 1; }
+          else
+            version=test-${GITHUB_SHA::7}
+            echo "Test build" > notes.md
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Core tests
+        shell: cmd
+        run: call qdparty\test.bat
+
+      - name: Public dependencies
+        shell: bash
+        run: bash .github/scripts/fetch-deps.sh deps
+
+      - name: Private headers (UEPseudo)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: acdlbs/qdparty-deps
+          ssh-key: ${{ secrets.DEPS_DEPLOY_KEY }}
+          persist-credentials: false
+          path: deps/RE-UE4SS/deps/first/Unreal
+
+      - name: UE4SS 4.0.0
+        shell: bash
+        run: |
+          curl -sSfL --retry 3 -o UE4SS_v4.0.0.zip https://github.com/UE4SS-RE/RE-UE4SS/releases/download/v4.0.0/UE4SS_v4.0.0.zip
+          echo "251ad0d1381a241750e036f5918cbf2b5d7ec58ebc608cb2dd09d459d0c81e45  UE4SS_v4.0.0.zip" | sha256sum -c
+          unzip -q UE4SS_v4.0.0.zip -d ue4ss
+
+      - name: Build
+        shell: cmd
+        run: call qdparty\build.bat
+
+      - name: Pack
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          .\qdparty\package.ps1 -Ue4ss UE4SS_v4.0.0.zip -Version $env:VERSION -Out (Resolve-Path dist).Path
+          Move-Item notes.md dist
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release
+          path: dist
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release # holds the Nexus key; its rules decide who must approve
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: release
+
+      - name: Read notes
+        id: notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          end=$(openssl rand -hex 16)
+          { echo "text<<$end"; cat notes.md; echo "$end"; } >> "$GITHUB_OUTPUT"
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "QDParty-${TAG#v}.zip" --clobber
+          else
+            gh release create "$TAG" "QDParty-${TAG#v}.zip" --verify-tag --title "QDParty ${TAG#v}" --notes-file notes.md
+          fi
+
+      - name: Nexus Mods
+        uses: Nexus-Mods/upload-action@98532f7670c27cbecc78fae03fa3e278147827e2 # v1.0.0-beta.11
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          file_id: ${{ vars.NEXUS_FILE_ID }}
+          mod_id: ${{ vars.NEXUS_MOD_ID }}
+          filename: QDParty-${{ steps.notes.outputs.version }}.zip
+          display_name: QDParty
+          version: ${{ steps.notes.outputs.version }}
+          changelog: ${{ steps.notes.outputs.text }}
+          update_mod_version: true
+          archive_existing_version: true # everyone who plays together needs the same version
+          allow_mod_manager_download: false # it is unzipped into the game's folder by hand

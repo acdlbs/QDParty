@@ -1,0 +1,22 @@
+# Changes
+
+Everyone who plays together needs the same version. The section of a version is shown with its release on GitHub and Nexus Mods.
+
+## 0.17.0
+
+- Teammates see what you throw and shoot: knives, axes, bombs, fireballs, hammers and shots.
+
+## 0.16.0
+
+- Raise a teammate by holding the interact key. An enemy's hit interrupts it.
+- Players who are down can no longer move or heal.
+- Both Whale Kings begin and go on by who is in their arena.
+- Items and skills are each player's own, unless the host shares them.
+- Enemies hit harder and have more health with more players.
+
+## 0.15.1
+
+- A boss's stage is no longer missed when joining.
+- Hosting twice no longer ends the session.
+- No more fall when a teammate leaves while you are on the way to them.
+- With Steam, the join key is no longer written to the log.
