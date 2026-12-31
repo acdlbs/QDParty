@@ -15,7 +15,8 @@ Each player runs their own full game. The mod keeps the games alike by sending w
 | How hard and tough enemies are | the host, by the number of players and its settings |
 | When a boss waiting in an arena begins | the host, by whether any player is inside |
 | Resting | the host allows or refuses it |
-| Doors, levers and lifts | whoever opens one tells the others. Something opened is never shut again by a message |
+| Whether a boss is there at all | the host's game. One that only a joined player's save still has alive is hidden, stays hidden while the host is far away, and its fight does not begin |
+| Doors, levers, lifts, fires to light and targets to hit | whoever opens one tells the others. Something opened is never shut again by a message |
 | Items and chests in the level | each game for itself, or like doors if the host shares items |
 | Drops, skills, quests, shops, records of bosses | each game for itself |
 
@@ -49,6 +50,11 @@ All traffic goes through the host. It uses Steam's relays, so nobody opens a por
 
 The game keeps its saves in numbered slots. The co-op save of slot *n* is slot *n* + 100, which the title screen does not show.
 Starting or joining a session first copies all saves to `QDPartyBackups`, writes your own save up to that moment, and then switches.
+
+**Dying.** The game's Continue goes back to the save written at the last checkpoint. Alone that undoes everything since; together the others'
+games go on. So the mod writes the player's save just before their death, without changing where they wake up. They keep items, experience and
+records of bosses, and cannot pick the same thing up twice. What they used up stays used up. Afterwards everything the party opened in the
+session is checked again in their game.
 
 ## Files the mod writes
 

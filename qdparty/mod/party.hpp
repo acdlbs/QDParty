@@ -18,15 +18,18 @@ public:
     bool busy = false, menu = false;
     bool raiseHere = false; // someone lies here: the key for using things raises them instead
     int held = 0; // deaths held back
+    std::function<void()> onDeath; // just before the game's own death: what this player has can still be written down
+    std::function<void()> onLife;  // a new body: after a death, or when a level was loaded
     std::string push(RC::Unreal::UObject* pawn, bool fall); // for tests: what keys, mouse and pad would do; or the end of this player's health
     int refused = 0; // key presses and movements that did nothing because of that
 private:
     static inline Mortality* active = nullptr;
-    bool hooked = false, playing = false, standing = false, letDie = false, still = false;
+    bool hooked = false, playing = false, standing = false, letDie = false, still = false, dying = false;
     double clock = 0;
     RC::Unreal::FWeakObjectPtr player;
     RC::Unreal::UFunction* kill = nullptr;
     bool holdBack(RC::Unreal::UObject* who);
+    bool die();
     enum class Input { Other, Look, Move, Act, Use };
     static Input kindOf(RC::Unreal::UFunction* f);
     bool refuses(RC::Unreal::UObject* who, RC::Unreal::UFunction* f) const;

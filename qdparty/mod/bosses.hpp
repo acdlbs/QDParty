@@ -48,6 +48,8 @@ public:
     bool landing = false;                                         // set while a blow the host decided is dealt here
     int struck = 0, fiercer = 0;                                  // struck: blows that met this player
     std::function<bool(RC::Unreal::UObject* spawner)> arenaFollows; // joined: is the boss of this arena the host's?
+    std::function<bool(RC::Unreal::UObject* spawner)> absent;     // joined: a boss the host's game does not have
+    bool someAbsent = false; int fightsRefused = 0;
     bool exact = false;                                           // set while passing on damage already divided
     std::function<bool(RC::Unreal::UObject* enemy)> followsHost;  // joined: is it the host's enemy?
     std::function<bool(Vec3 boss)> stillFought;                   // host: is a teammate still fighting there?

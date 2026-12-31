@@ -5,6 +5,7 @@
 #include <Unreal/Hooks/Hooks.hpp>
 #include <Unreal/Property/FStructProperty.hpp>
 #include <format>
+#include <unordered_map>
 
 namespace qdp {
 namespace {
@@ -365,6 +366,16 @@ void Rules::start(bool host) {
         }
         if (name == even) { if (!r->hosting) frame.Code() = nothing; return; } // the host's numbers follow; here it would look like a hit
         if (name == reward) { ++(self == r->player.Get() ? r->rewards : r->rewardsLost); return; }
+        // A fight with a boss that is not there would shut its doors and play its music for nothing. The host still hears of it.
+        const auto refuse = [&] { if (!r->hosting && !r->passingOn && r->absent && r->absent(self)) { ++r->fightsRefused; frame.Code() = nothing; } };
+        if (r->someAbsent && !r->hosting && name != wake && name != switchOn && name != fight && name != bridge && name != book) {
+            static std::unordered_map<uint32_t, bool> entering; // by name: functions that begin when somebody walks in
+            const auto [at, isNew] = entering.try_emplace(static_cast<uint32_t>(name.GetComparisonIndex().ToUnstableInt()), false);
+            if (isNew) { const auto n = f->GetName(); at->second = n.rfind(STR("BndEvt__"), 0) == 0 && n.find(STR("BeginOverlap")) != StringType::npos; }
+            if (at->second) refuse();
+        }
+        struct AtEnd { std::function<void()> f; ~AtEnd() { if (f) f(); } } atEnd;
+        if (name == wake || name == switchOn || name == fight || name == bridge || name == book) atEnd.f = refuse;
         if (name == wake || name == switchOn || name == fight || name == bridge || name == book) {
             if (r->passingOn || !r->onWake || !Enemies::isSpawner(self)) return;
             if (name == book && self->GetClassPrivate()->GetName() != STR("Necronomicon_Boss_Spawner_C")) return;
@@ -392,6 +403,7 @@ void Rules::start(bool host) {
             return;
         }
         if (name == left) {
+            if (r->passingOn) return;
             if (!r->hosting || (r->stillFought && r->stillFought(toVec(static_cast<AActor*>(self)->K2_GetActorLocation())))) { ++r->resetsHeld; frame.Code() = nothing; }
             return;
         }

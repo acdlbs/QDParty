@@ -359,6 +359,16 @@ std::string tryOut(const std::string& all, AActor* me, Vec3 at) {
         const bool ok = what == "item" ? Call(o, STR("Interact")).set(STR("PlayerInteracting"), static_cast<UObject*>(me)).run() : Call(o, STR("Open")).run();
         return (ok ? "took " : "could not take ") + plain(o->GetName()) + " " + std::to_string(int((placeOf(o) - at).length() / 100)) + " m away";
     }
+    if (what == "again") { // Continue, after a death
+        std::vector<UObject*> m; UObjectGlobals::FindAllOf(STR("FS_GameInstance_C"), m);
+        return !m.empty() && Call(m[0], STR("Load Game")).set(STR("Death"), true).run() ? "continued" : "could not continue";
+    }
+    if (what == "xp") return Call(me, STR("Player_GiveXP")).set(STR("Amt"), int32(std::atoi(arg.c_str()))).run() ? "got experience" + tail : "no experience";
+    if (what == "wear") { // a fact of this player's save: is the nearest object of this class switched?
+        UObject* o = closest(StringType(arg.begin(), arg.end()).c_str(), at, [](UObject*) { return true; });
+        Call is(o, STR("GetSavableActorDataAtIndex")); is.set(STR("Index"), int32{0});
+        return o && is.run() ? "state of " + plain(o->GetName()) + " " + std::to_string(is.get<int32>(STR("Value"))) + (o->GetPropertyByNameInChain(STR("Lit")) ? flag(o, STR("Lit")) ? " lit" : " dark" : "") : "no state" + tail;
+    }
     if (what == "stock") { // how much this player carries
         Call get(UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Game/Blueprints/ActiveSaveGetter.Default__ActiveSaveGetter_C")), STR("GetCurrentlyActiveSave"));
         get.set(STR("__WorldContext"), static_cast<UObject*>(me));
@@ -369,7 +379,8 @@ std::string tryOut(const std::string& all, AActor* me, Vec3 at) {
         const auto* items = *reinterpret_cast<Item* const*>(map); const int32 n = *reinterpret_cast<const int32*>(map + 8), room = *reinterpret_cast<const int32*>(map + 52);
         int32 kinds = 0, total = 0; std::string names;
         for (int32 i = 0; i < n && n < 5000; ++i) if (items[i].what && items[i].count > 0 && items[i].count < 1'000'000) { ++kinds; total += items[i].count; names += " " + plain(items[i].what->GetName()) + "x" + std::to_string(items[i].count); }
-        return "carries " + std::to_string(total) + " things of " + std::to_string(kinds) + " kinds (free " + std::to_string(room) + "):" + names;
+        const auto* lv = valueOf<int32>(save, STR("SavedPlayerLevel")); const auto* px = valueOf<int32>(save, STR("XPAmount"));
+        return "level " + std::to_string(lv ? *lv : -1) + " xp " + std::to_string(px ? *px : -1) + " carries " + std::to_string(total) + " things of " + std::to_string(kinds) + " kinds (free " + std::to_string(room) + "):" + names;
     }
     if (what == "flags") { // which bosses this player's save calls beaten
         std::string s = "beaten:";

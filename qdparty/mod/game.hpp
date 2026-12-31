@@ -119,6 +119,8 @@ public:
     void receive(const Summon& s, double now);       // joined
     std::vector<EnemyBatch> missing(double now, uint32_t level, Vec3 host); // host: the ones that do not exist here
     static bool isSpawner(RC::Unreal::UObject* o);
+    bool absent(RC::Unreal::UObject* spawner) const; // joined: a boss that is alive in this player's save, but not in the host's game
+    std::function<void(RC::Unreal::UObject* spawner, bool awake)> onGone; // it was just taken out of sight
     static bool isBoss(RC::Unreal::UObject* spawner);
     bool wake(const Wake& w, RC::Unreal::AActor* me);
     // Joined: a boss's fight has begun. It begins here too once this player is close.
@@ -185,7 +187,7 @@ private:
     int32_t cursor = 0;
     RC::Unreal::UClass* spawnerClass = nullptr;
     RC::Unreal::UClass* savableClass = nullptr;
-    struct Hidden { double heard = 0, since = 0; RC::Unreal::FWeakObjectPtr enemy; };
+    struct Hidden { double heard = 0, since = 0; RC::Unreal::FWeakObjectPtr enemy; double at = 0; bool boss = false, awake = false, told = false; }; // at: when it was hidden
     std::map<uint32_t, Hidden> hidden;   // joined: enemies here that the host's game does not have
     struct Made { Summon what; double heard = 0; RC::Unreal::FWeakObjectPtr enemy; };
     std::map<uint32_t, Made> makes;      // joined: summoned enemies made on the host's word
@@ -258,6 +260,7 @@ public:
     std::string look(uint32_t id);                               // for tests
     std::string census();                                        // for tests
     int sent = 0, applied = 0, items = 0, owned = 0, unread = 0; // owned: a shared item this player already had
+    void again();                                                // this player's level was loaded anew: what was opened is opened again
     size_t later() const { return waiting.size(); } // changes to things that are not loaded here yet
     bool shareItems = false;
     uint32_t last = 0;

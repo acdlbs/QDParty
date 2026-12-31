@@ -194,6 +194,7 @@ class QDParty final : public CppUserModBase {
     bool testWoken = false; double describedAt = 0;
     uint32_t woken = 0;
     double wokenAt = -1e9;
+    uint32_t endedFight = 0; double endedAt = -1e9; // joined: the last fight ended because the host does not have its boss
     double nextAnims = 0, bossToldAt = -1e9, testRestAt = 0, testLeaveAt = 0, nextHazard = 0;
     qdp::Mortality mortality;
     qdp::Hud hud;
@@ -280,7 +281,7 @@ class QDParty final : public CppUserModBase {
 public:
     QDParty() {
         ModName = STR("QDParty");
-        ModVersion = STR("0.17.0");
+        ModVersion = STR("0.18.0");
         ModDescription = STR("Co-op for Queen's Domain");
         const Input::Handler::ModifierKeyArray ctrl{Input::ModifierKey::CONTROL};
         register_keydown_event(Input::Key::F5, ctrl, [this] { command = Host; });
@@ -315,6 +316,19 @@ public:
             if (shown == qdp::Session::State::Hosting) session.send(w, true);
             else session.send(w, true, 0);
         };
+        rules.absent = [this](RC::Unreal::UObject* s) { return enemies.absent(s); };
+        enemies.onGone = [this](RC::Unreal::UObject* s, bool awake) { // its fight had begun: the arena opens and falls silent
+            const bool begun = awake || (woken == qdp::hashOf(s) && seconds() - wokenAt < 15);
+            if (Settings::testing()) log(std::string("test: a boss the host does not have is hidden") + (begun ? ", and its fight ended: " : ": ") + enemies.describe(qdp::hashOf(s)));
+            // The game puts the boss back afterwards, and that one is hidden as well: once is enough.
+            if (!begun || (endedFight == qdp::hashOf(s) && seconds() - endedAt < 30)) return;
+            endedFight = qdp::hashOf(s); endedAt = seconds();
+            rules.passingOn = true;
+            qdp::endFight(s);
+            rules.passingOn = false;
+        };
+        mortality.onDeath = [this] { log(saves.keep(game, seconds()) ? "your progress was saved before you died" : "your progress could NOT be saved before you died"); };
+        mortality.onLife = [this] { world.again(); };
         rules.arenaFollows = [this](RC::Unreal::UObject* s) { return enemies.follows(s); };
         enemies.onArena = [this](RC::Unreal::UObject* s) { // the fight begins in every game at the same time
             if (const auto me = game.localPlayer(seconds())) session.send(qdp::Wake{me->level, qdp::hashOf(s), qdp::Wake::Arena}.encode(), true);
@@ -517,6 +531,7 @@ private:
         const int players = 1 + static_cast<int>(std::count_if(team.begin(), team.end(), [&](const Teammate& t) { return me && t.level == me->level && now - t.heard < 5; }));
         rules.together = players > 1;
         rules.update(game, now);
+        rules.someAbsent = enemies.hiddenNow > 0;
         if (players > 1) game.keepRunning(now);
         if (shown == S::Hosting) {
             enemies.toughness = qdp::bossToughness(players, bossHealth);
@@ -712,7 +727,7 @@ private:
             line += std::format("; hurt by this game {:.0f}, deaths held back {}, hud drawn {}", localLoss, mortality.held, hud.drawn);
             line += std::format("; shots {}, failed {}, own ones removed {}", shots.count, shots.failed, shots.removed);
             line += std::format("; thrown {}, shown now {}, failed {}, refused {}, slowest {:.0f} ms", throws.count, throws.shown(), throws.failed, throws.refused, throws.longest * 1000);
-            line += std::format("; beams {}, failed {}; hazards {}, failed {}, own ones removed {}; enemies made {}, hidden {}, brought back {}, own summons removed {}; toughness {:.1f}/{:.1f}, softened {}, damage x{:.2f} ({}), keys refused {}, hits left to players {}, to the host {}, rests held {}, boss resets held {}, rewards {}, lost {}, staggers {}, effects sent {}, added {}, boss ends left to the host {}, fights begun by others {}, items shared {} (had {}, unread {}, not here yet {})", beams.count, beams.failed, hazards.count, hazards.failed, hazards.removed, enemies.made, enemies.hiddenNow, enemies.returned, enemies.removed, rules.toughness, rules.sturdy, rules.softened, rules.fierce, rules.fiercer, mortality.refused, rules.hitsLeftToPlayers, rules.hitsLeftToHost, rules.restsHeld, rules.resetsHeld, rules.rewards, rules.rewardsLost, enemies.staggers, rules.effectsSent, rules.effectsAdded, rules.killsHeld, enemies.begunHere, world.items, world.owned, world.unread, world.later());
+            line += std::format("; beams {}, failed {}; hazards {}, failed {}, own ones removed {}; enemies made {}, hidden {}, fights refused {}, brought back {}, own summons removed {}; toughness {:.1f}/{:.1f}, softened {}, damage x{:.2f} ({}), keys refused {}, hits left to players {}, to the host {}, rests held {}, boss resets held {}, rewards {}, lost {}, staggers {}, effects sent {}, added {}, boss ends left to the host {}, fights begun by others {}, items shared {} (had {}, unread {}, not here yet {})", beams.count, beams.failed, hazards.count, hazards.failed, hazards.removed, enemies.made, enemies.hiddenNow, rules.fightsRefused, enemies.returned, enemies.removed, rules.toughness, rules.sturdy, rules.softened, rules.fierce, rules.fiercer, mortality.refused, rules.hitsLeftToPlayers, rules.hitsLeftToHost, rules.restsHeld, rules.resetsHeld, rules.rewards, rules.rewardsLost, enemies.staggers, rules.effectsSent, rules.effectsAdded, rules.killsHeld, enemies.begunHere, world.items, world.owned, world.unread, world.later());
             if (Settings::testing()) line += std::format("; beams {:.3f} ms a frame", frames ? std::exchange(beamTime, 0) / frames * 1000 : 0);
             line += std::format("; mod {:.2f} ms a frame, longest {:.1f}; {:.0f} frames a second, longest frame {:.0f} ms", frames ? spent / frames * 1000 : 0, longest * 1000, frames / std::max(0.001, now - countedFrom), longestFrame * 1000);
             spent = longest = longestFrame = 0; frames = 0; countedFrom = now;

@@ -25,6 +25,8 @@ From the game's own class data and test runs with two copies of the game (see [`
   Damage applied with `DamageHP` alone skips that, and staggering too.
 - The active save slot is the console variable `FS.SaveSlot`. With Steam running, saves are in a folder named after the
   Steam account; `GetSaveSlotName` includes it.
+- Continue on the death screen is the game instance's `Load Game` with `Death`: it ignores suspend saves and opens the level with the save of the
+  last rest. `Save Game to Disk` without `Suspend` writes that same save and leaves `SavePointID` alone.
 - Opening a level again while it is still loading its parts can crash the engine.
 
 ## Bosses, items and areas (2026-12-29)
@@ -61,6 +63,13 @@ From the game's own class data and test runs with two copies of the game (see [`
 - The mesh that leads has to be hidden with `SetHiddenInGame` and `VisibilityBasedAnimTickOption` 0, or it stops moving.
 - The knights' helmets are modelled in place on the standing body: attach them to the body first, then to the bone `Helmet` keeping
   where they are.
+
+## Fires and meals
+
+- `Gargoyle_Switch` is a fire that only magic fire lights. Three of them open the library's front door, through `ActivateGem`, but only in
+  `Activate`: restoring the switch from its save does not count for the door.
+- A meal's pedestal grants the meal, and puts the meal ticket beside it as a pickup of its own.
+- `PlayerTeleportedOutOfBossArena` on a boss's spawner opens its doors, stops its music and makes the boss anew.
 
 ## Players and arenas
 

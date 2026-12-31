@@ -76,5 +76,6 @@ std::string tryOut(const std::string& what, AActor* me, Vec3 at); // for tests
 float amountIn(const uint8_t* damage, UStruct* type);
 uint8_t flagsIn(const uint8_t* damage, UStruct* type);                // Hurt::Flag; Struck only if armour counts against it
 bool strike(UObject* player, UObject* by, const Hurt& hurt, Vec3 from, bool& hit); // by the game's own function for hits; false if it could not
+void endFight(UObject* spawner); // of a boss: as when the player leaves the arena
 void giveEffects(UObject* player, const std::vector<Effect>& effects);
 } // namespace qdp

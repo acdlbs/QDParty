@@ -27,13 +27,14 @@ void Mortality::watch(UObject* pawn) {
 
 bool Mortality::holdBack(UObject* who) {
     if (who != player.Get()) return true; // a teammate's body for enemies: the game would end this player's game
-    if (letDie) return false;
+    if (letDie) return die();
     // Falling out of the world: lying at the bottom would help nobody.
-    if (const auto* pit = valueOf<bool>(who, STR("DiedToDeathPit")); pit && *pit) return false;
-    if (!rule.fall(clock, standing)) return false;
+    if (const auto* pit = valueOf<bool>(who, STR("DiedToDeathPit")); pit && *pit) return die();
+    if (!rule.fall(clock, standing)) return die();
     ++held;
     return true;
 }
+bool Mortality::die() { if (!dying) { dying = true; if (onDeath) onDeath(); } return false; } // once for each life
 
 // Everything the player's keys, mouse and pad can set off. Switching the game's input off is not enough: many of its scripts
 // switch it on again, and the stick and the mouse move the player past it.
@@ -81,7 +82,7 @@ LastStand::Event Mortality::update(Game& game, double now, bool anyoneStanding, 
     clock = now;
     standing = anyoneStanding;
     AActor* p = game.pawn(now);
-    if (p != player.Get()) { player = p; still = busy = raiseHere = false; rule.reset(); } // a new life
+    if (p != player.Get()) { player = p; still = busy = raiseHere = dying = false; rule.reset(); if (p && onLife) onLife(); } // a new life
     if (!p) return LastStand::Event::None;
     kill = p->GetFunctionByNameInChain(STR("Kill"));
     auto* health = valueOf<float>(p, STR("Health"));

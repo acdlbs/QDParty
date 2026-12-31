@@ -17,6 +17,7 @@ wrong. One download, and Steam invites: no port forwarding.
 - **Loot of your own.** Items, chests, upgrades, skills and enemy drops are yours: nobody can take them from you. Doors, levers, lifts
   and shortcuts open for the whole party.
 - **Harder together.** Enemies hit harder and last longer for each extra player. The host can change by how much.
+- **Dying costs you the walk, not the loot.** You wake at your last checkpoint with everything you had: items, levels, beaten bosses.
 - **Rest together.** Enemies return for everyone, but not in the middle of a teammate's fight.
 - **Your save is safe.** Co-op uses its own copy of your save, and your saves are backed up before each session.
 - **16 characters** to play as, with a colour for each player and markers to point things out.
@@ -78,7 +79,7 @@ The player with the best connection should host. If the host closes the game, th
 | Everyone's | Your own |
 |---|---|
 | Enemies, bosses and their health | Items, weapons, chests and enemy drops |
-| Doors, levers, lifts, bridges, secret walls | Upgrades, skills and experience |
+| Doors, levers, lifts, bridges, secret walls, fires you light | Upgrades, skills and experience |
 | Resting at a checkpoint | Quests, shops, and which bosses your save counts as beaten |
 
 Prefer to share finds? The host can set *Items when you host* to *shared by all* in the menu: what one player finds, everyone gets.
@@ -118,7 +119,7 @@ traffic is not encrypted, so only play this way with friends.
 
 ## How finished is it?
 
-Version 0.17.0. Playable, and still young: expect some rough edges.
+Version 0.18.0. Playable, and still young: expect some rough edges.
 [What was tested, and known gaps](docs/TESTED.md).
 
 ## For developers

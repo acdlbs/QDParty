@@ -697,11 +697,27 @@ void Enemies::hide(uint32_t id, Hidden& h, bool on) {
     const auto s = spawners.find(id);
     AActor* e = on && s != spawners.end() ? managedEnemy(s->second) : static_cast<AActor*>(h.enemy.Get());
     if (!e || flag(e, STR("bDead")) || (on && h.enemy.Get() == e)) return;
-    if (on && flag(e, STR("bAggrod"))) Call(e, STR("ForceUnaggro")).run();
+    if (on && toVec(e->K2_GetActorLocation()).length() < 1) return; // its part of the map is on its way out
+    UObject* s_ = s == spawners.end() ? nullptr : s->second.Get();
+    const bool boss = s_ && isSpawner(s_) && isBoss(s_), awake = flag(e, STR("bAggrod"));
+    if (on && awake) Call(e, STR("ForceUnaggro")).run();
     e->SetActorHiddenInGame(on);
     e->SetActorEnableCollision(!on);
     setAIDisabled(e, on);
     h.enemy = on ? FWeakObjectPtr(e) : FWeakObjectPtr();
+    if (on) { h.at = clockNow(); h.boss = boss; h.awake = awake; h.told = false; }
+}
+bool Enemies::absent(UObject* s) const {
+    if (hiddenNow == 0 || !isSpawner(s) || !isBoss(s)) return false;
+    const auto h = hidden.find(hashOf(s));
+    return h != hidden.end() && h->second.enemy.Get() && clockNow() - h->second.at > 3; // some are only made when their fight begins, in the host's game a moment later
+}
+
+void endFight(UObject* spawner) {
+    Call(spawner, STR("PlayerTeleportedOutOfBossArena")).run();
+    UObject* music = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Game/Blueprints/MusicControl/MusicControlFuncs.Default__MusicControlFuncs_C"));
+    if (!music) { std::vector<UObject*> m; UObjectGlobals::FindObjects(1, STR("MusicControlFuncs_C"), nullptr, m, 0, 0, false); if (!m.empty()) music = m[0]; }
+    Call(music, STR("Script Override Music Track")).set(STR("Track"), static_cast<UObject*>(nullptr)).set(STR("__WorldContext"), spawner).run();
 }
 
 constexpr const TCHAR* kBridge = STR("BndEvt__JosamiLord_Spawner_BridgeCenterTrigger_K2Node_ComponentBoundEvent_0_ActorBeginOverlapSignature__DelegateSignature");
@@ -1005,7 +1021,13 @@ void Enemies::follow(double now, uint32_t level, Vec3 me) {
     // wait where they are; giving them back to this game at every hiccup would send them off and back again.
     const auto silent = [&](double heard) { return now - hostHeard > 10 ? now - heard : hostHeard - std::max(heard, resumed); };
     for (auto it = hidden.begin(); it != hidden.end();) {
-        if (silent(it->second.heard) > 4) { hide(it->first, it->second, false); it = hidden.erase(it); continue; }
+        auto& h = it->second;
+        if (h.boss && h.enemy.Get() && !h.told && clockNow() - h.at > 3) {
+            h.told = true;
+            if (const auto s = spawners.find(it->first); s != spawners.end() && s->second.Get() && onGone) onGone(s->second.Get(), h.awake);
+        }
+        // A boss stays away until the host's game has it: the host is only heard about it while near.
+        if (silent(h.heard) > 4 && !(h.boss && h.enemy.Get())) { hide(it->first, it->second, false); it = hidden.erase(it); continue; }
         if (now - it->second.since > 2.5) hide(it->first, it->second, true);
         ++it;
     }
@@ -1441,6 +1463,7 @@ World::Kind World::kindOf(UObject* o) {
     if (chest && o->IsA(chest)) return Kind::Chest;
     const auto name = o->GetClassPrivate()->GetName();
     auto has = [&](const TCHAR* word) { return name.find(word) != StringType::npos; };
+    for (const auto* way : {STR("Gargoyle_Switch"), STR("DamageTarget"), STR("WebBossWall")}) if (has(way)) return Kind::Way; // fires to light, targets to hit, a web to burn
     for (const auto* never : {STR("Spawner"), STR("Quest"), STR("Boss"), STR("Key"), STR("Pickup"), STR("Item"), STR("Chest"), STR("Shop"), STR("Challenge"), STR("challenge")}) if (has(never)) return Kind::Own;
     for (const auto* way : {STR("Door"), STR("Gate"), STR("SecretWall"), STR("Lever"), STR("Elevator"), STR("Lift"), STR("Barricade"), STR("Breakable"), STR("Bridge")}) if (has(way)) return Kind::Way;
     return Kind::Own;
@@ -1484,6 +1507,10 @@ std::vector<WorldChange> World::changes(uint32_t level, int self) {
     return out;
 }
 
+void World::again() {
+    for (const auto& c : all) if (std::none_of(waiting.begin(), waiting.end(), [&](const WorldChange& x) { return x.level == c.level && x.id == c.id && x.index == c.index; })) waiting.push_back(c);
+}
+
 void World::receive(const WorldChange& c) {
     if (c.value == 0) return;
     remember(c);
@@ -1507,6 +1534,17 @@ static void spend(UObject* chest, UObject* key) {
         Call(save, STR("FullyRefreshInventoryTagCount")).run();
         return;
     }
+}
+
+// Taking a meal also leaves a meal ticket beside it, as a thing of its own. Who gets the meal from a teammate gets that too.
+static void giveTicket(UObject* meal) {
+    struct Soft { int32 index = -1, serial = 0, tag = 0, pad = 0; FName path; const wchar_t* sub = nullptr; int32 num = 0, max = 0; } ticket;
+    static_assert(sizeof(Soft) == 40);
+    if (!loadAsset(STR("/Game/Items/KeyItems/Mealticket/mealticket_Item.mealticket_Item"))) return;
+    ticket.path = FName(STR("/Game/Items/KeyItems/Mealticket/mealticket_Item.mealticket_Item"), FNAME_Add);
+    UObject* saves = UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Game/Blueprints/SaveSystem/SaveFunctions.Default__SaveFunctions_C"));
+    if (!saves) { std::vector<UObject*> m; UObjectGlobals::FindObjects(1, STR("SaveFunctions_C"), nullptr, m, 0, 0, false); if (!m.empty()) saves = m[0]; }
+    if (!Call(saves, STR("AddItemToInventory")).set(STR("Item"), ticket).set(STR("Count"), int32{1}).set(STR("__WorldContext"), meal).run()) log(STR("a meal ticket could not be given"));
 }
 
 void World::apply(uint32_t level) {
@@ -1536,6 +1574,7 @@ void World::apply(uint32_t level) {
                 Call(o, STR("Save Data Index to World Save")).set(STR("Index"), int32{0}).set(STR("Data"), c.value).run();
                 Call(o, STR("SetState")).set(STR("AlreadyAcquired"), true).run();
                 Call(o, STR("GrantItemsAndActivate")).run();
+                if (o->GetPropertyByNameInChain(STR("TicketPos"))) giveTicket(o);
                 Call(o, STR("RefreshFullState")).run();
                 static_cast<AActor*>(o)->SetActorHiddenInGame(true);
             }
@@ -1543,7 +1582,14 @@ void World::apply(uint32_t level) {
             ++items; ++applied; last = c.id;
             return true;
         }
+        Call is(o, STR("GetSavableActorDataAtIndex"));
+        is.set(STR("Index"), c.index);
+        if (is.run() && is.get<bool>(STR("IsSet")) && is.get<int32>(STR("Value")) == c.value) return true; // it is so already
         applying = true;
+        // These do what they are there for only at that moment, not when their state is put back: a lit fire counts for its door.
+        const auto kind = o->GetClassPrivate()->GetName();
+        const TCHAR* act = kind.find(STR("Gargoyle_Switch")) != StringType::npos ? STR("Activate") : kind.find(STR("DamageTarget")) != StringType::npos ? STR("Hit") : nullptr;
+        if (act && Call(o, act).run()) { applying = false; ++applied; last = c.id; return true; }
         const bool ok = Call(o, STR("Save Data Index to World Save")).set(STR("Index"), c.index).set(STR("Data"), c.value).run();
         if (ok) Call(o, STR("RestoreFromSave")).run();
         applying = false;

@@ -44,6 +44,22 @@ bool Saves::write(Game& game, double now, bool suspend) {
     UObject* g = gameInstance(game, now);
     return Call(g, STR("Save Game to Disk")).set(STR("Suspend"), suspend).set(STR("SuspendIsSync"), suspend).run();
 }
+// Continue after a death reads the save written at the last checkpoint. Alone, everything since is undone. Together, the others'
+// games go on, and this player's would have beaten bosses again, items to take twice, and an older level. So what they have is
+// written first; where they wake up stays the checkpoint, and as after a rest nothing has to recover.
+bool Saves::keep(Game& game, double now) {
+    Call get(library(STR("/Game/Blueprints/ActiveSaveGetter.Default__ActiveSaveGetter_C")), STR("GetCurrentlyActiveSave"));
+    get.set(STR("__WorldContext"), static_cast<UObject*>(game.pawn(now)));
+    UObject* save = get.run() ? get.get<UObject*>(STR("Save")) : nullptr;
+    FProperty* p = save ? save->GetPropertyByNameInChain(STR("ItemCooldownEndTimes")) : nullptr;
+    if (p && p->GetSize() == 80) {
+        struct Entry { UObject* item; float end; int32 pad, next, index; };
+        struct List { Entry* data; int32 num, max; };
+        const auto& all = *p->ContainerPtrToValuePtr<List>(save);
+        for (int32 i = 0; all.data && i < std::min(all.num, 5000); ++i) all.data[i].end = 0;
+    }
+    return write(game, now, false);
+}
 bool Saves::load(Game& game, double now) { // as the title screen does it
     if (!Call(gameInstance(game, now), STR("ForceLoadNewSlot")).set(STR("Backup"), false).set(STR("BackupSlot"), int32{0}).run()) return false;
     game.openLevel(now, "Ruins_Level_00");

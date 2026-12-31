@@ -4,8 +4,20 @@
 85 ms ping and 87 to 95 frames a second. That evening showed the faults that 0.16.0 mends: the Whale King's fight did not begin, and
 players who were down could still move and heal.
 
-**0.16.0 and 0.17.0 have not been played over the internet yet.** Everything below was tried with two to four copies of the game on one PC, mostly by
+**0.17.0 was played by friends too.** Dying there undid a player's items, levels and beaten boss, and left a hidden boss with its music;
+meal tickets and lit fires were not shared. 0.18.0 mends these.
+
+**0.18.0 has not been played over the internet yet.** Everything below was tried with two to four copies of the game on one PC, mostly by
 scripts that move the players and deal the blows. "Player 2" is a joined player. Some numbers are from earlier versions.
+
+## New in 0.18.0
+
+| | |
+|---|---|
+| Dying keeps what you have | a joined player took a weapon, gained a level and a boss record, went down and died. After Continue all three were still there, and the weapon could not be taken twice. The record also for the host. Continue was called by the test, not clicked. A fall into a pit uses the same path but was not tried |
+| Fires lit with magic fire | lit by player 2, lit for the host. The library's front door, which needs three, was not opened this way |
+| Meal tickets, when the host shares items | the host took a meal: player 2 got the meal and the ticket, also when they were dead at that moment |
+| Bosses the host has already beaten | the bridge lord, the green dragon's rider, the Black Mage, the demon spider and its bat: hidden, and a fight begun by player 2 was ended after 3 s. Its music was not listened to: the test copies have no sound. The bridge lord, Black Mage and demon spider were then fought as usual by two players who both had them |
 
 ## New in 0.17.0
 
@@ -80,7 +92,7 @@ scripts that move the players and deal the blows. "Player 2" is a joined player.
 
 ## Not tested
 
-- 0.16.0 or 0.17.0 over the internet, and either Whale King fought by hand with friends.
+- 0.18.0 over the internet, and either Whale King fought by hand with friends.
 - A play-through to the end.
 - Four players against bosses: with four, only ordinary enemies were tried.
 - The gamepad button for marks, and gamepad buttons in the menu.
