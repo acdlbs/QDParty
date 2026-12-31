@@ -3,7 +3,7 @@
 Play Queen's Domain in online co-op with up to three friends. Fight the same enemies, take on bosses side by side, and raise each other when it goes
 wrong. One download, and Steam invites: no port forwarding.
 
-**[Download the latest release](https://github.com/acdlbs/QDParty/releases/latest)** · [Install](#install) ·
+**[Download the latest release](https://github.com/acdlbs/QDParty/releases/latest)** · [Nexus Mods](https://www.nexusmods.com/queensdomain/mods/207) · [Install](#install) ·
 [How to play](#how-to-play) · [Something wrong?](#something-wrong)
 
 ![Two players fighting a dragon in Queen's Domain multiplayer](docs/images/dragon.jpg)
