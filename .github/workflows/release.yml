@@ -59,7 +59,10 @@ jobs:
         run: |
           curl -sSfL --retry 3 -o UE4SS_v4.0.0.zip https://github.com/UE4SS-RE/RE-UE4SS/releases/download/v4.0.0/UE4SS_v4.0.0.zip
           echo "251ad0d1381a241750e036f5918cbf2b5d7ec58ebc608cb2dd09d459d0c81e45  UE4SS_v4.0.0.zip" | sha256sum -c
-          unzip -q UE4SS_v4.0.0.zip -d ue4ss
+
+      - name: Unpack UE4SS
+        shell: powershell
+        run: Expand-Archive UE4SS_v4.0.0.zip ue4ss
 
       - name: Build
         shell: cmd
