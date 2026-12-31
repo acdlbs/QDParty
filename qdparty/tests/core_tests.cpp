@@ -302,6 +302,11 @@ int main() {
         for (int i = 0; i < 300; ++i) { for (auto id : {7002, 7003, 7004}) if (i == 5) CHECK(lh.requested(uint64_t(id))); h.update(i * 0.02); a.update(i * 0.02); if (i == 60) b.join(cfg("Bob"), *lb.endpointOf(7001), i * 0.02); b.update(i * 0.02); x.update(i * 0.02); if (!sent && b.state() == Session::State::Joined) { a.send(msg(1), true); sent = true; } }
         CHECK(a.state() == Session::State::Joined && b.state() == Session::State::Joined && x.state() != Session::State::Joined && h.players().size() == 3); CHECK(atB == 1 && released > 10);
     }
+    { // names, from Steam or typed: any letters, never half of one
+        CHECK(tidyName("Rowan") == "Rowan"); CHECK(tidyName("  Wren \n") == "Wren"); CHECK(tidyName("A\tsh\x7F") == "Ash"); CHECK(tidyName("").empty()); CHECK(tidyName(" \r\n ").empty());
+        CHECK(tidyName(std::string(40, 'a')) == std::string(kMaxName, 'a')); CHECK(tidyName(std::string(23, 'a') + "\xC3\xA9") == std::string(23, 'a')); CHECK(tidyName(std::string(22, 'a') + "\xC3\xA9") == std::string(22, 'a') + "\xC3\xA9");
+        CHECK(tidyName("\xE7\x8E\x8B\xF0\x9F\x90\x9F") == "\xE7\x8E\x8B\xF0\x9F\x90\x9F"); CHECK(tidyName("a\xFF\xE7\x8E") == "a"); CHECK(tidyName("\xC3" "b") == "b");
+    }
     { // enemy targeting
         using C = std::array<Candidate, 4>; Threat t;
         CHECK(t.pick(C{}, 0) == -1); CHECK(t.pick(C{{{true, 2000}, {true, 500}}}, 1) == 1); // the nearer one, not the host

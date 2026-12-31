@@ -2,6 +2,10 @@
 
 Everyone who plays together needs the same version. The section of a version is shown with its release on GitHub and Nexus Mods.
 
+## Next
+
+- Teammates see your Steam name. `Name` in `qdparty.ini` is only needed for a different one, or without Steam.
+
 ## 0.19.0
 
 - Resting is no longer refused because of an enemy that was left behind. Only an enemy beside a teammate, one that sees them from nearby, or a boss fight stops it.

@@ -48,6 +48,7 @@ bool Steam::start(SteamLink& link) {
     if (!find(a.send, "SteamAPI_ISteamNetworkingMessages_SendMessageToUser") || !find(a.receive, "SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel") || !find(a.accept, "SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser") || !find(a.close, "SteamAPI_ISteamNetworkingMessages_CloseSessionWithUser") || !find(a.setId, "SteamAPI_SteamNetworkingIdentity_SetSteamID64") || !find(a.getId, "SteamAPI_SteamNetworkingIdentity_GetSteamID64")) return false;
     if (!find(idOf, "SteamAPI_ISteamUser_GetSteamID") || !find(appOf, "SteamAPI_ISteamUtils_GetAppID") || !find(relay, "SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess") || !find(listen, "SteamAPI_RegisterCallback") || !find(unregister, "SteamAPI_UnregisterCallback")) return false;
     if (!find(countFriends, "SteamAPI_ISteamFriends_GetFriendCount") || !find(friendAt, "SteamAPI_ISteamFriends_GetFriendByIndex") || !find(nameOf, "SteamAPI_ISteamFriends_GetFriendPersonaName") || !find(stateOf, "SteamAPI_ISteamFriends_GetFriendPersonaState") || !find(gameOf, "SteamAPI_ISteamFriends_GetFriendGamePlayed") || !find(inviteUser, "SteamAPI_ISteamFriends_InviteUserToGame")) return false;
+    find(ownName, "SteamAPI_ISteamFriends_GetPersonaName"); // can do without
     a.messages = messages(); people = friendsApi();
     void *u = user(), *t = utils(), *n = networking();
     if (!a.messages || !people || !u || !t || !n) return false;
@@ -64,6 +65,11 @@ bool Steam::start(SteamLink& link) {
 }
 
 Steam::~Steam() { for (auto* l : listener) if (l) { unregister(l); delete static_cast<Listener*>(l); } }
+
+std::string Steam::name() const {
+    const char* s = started && ownName ? ownName(people) : nullptr;
+    return s ? s : "";
+}
 
 std::vector<Steam::Friend> Steam::friends() const {
     std::vector<Friend> out;

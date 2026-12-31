@@ -7,6 +7,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <string_view>
 
 namespace qdp {
 struct Endpoint {
@@ -25,6 +26,10 @@ public:
 constexpr int kMaxPlayers = 4;
 constexpr size_t kMaxPayload = 1100;
 constexpr uint16_t kProtocol = 11;
+constexpr size_t kMaxName = 24; // bytes
+
+// A name as it can be sent and drawn: whole UTF-8 characters only, no line breaks or other control characters, no spaces around it.
+std::string tidyName(std::string_view raw);
 
 class Session {
 public:

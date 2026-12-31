@@ -9,7 +9,7 @@ All optional. Copy [`qdparty.example.ini`](qdparty.example.ini) to `qdparty.ini`
 
 | | |
 |---|---|
-| `Name` | what teammates see |
+| `Name` | what teammates see. Empty: your Steam name |
 | `Look` | your character. Easier to choose in the menu |
 | `Save` | what the menu begins with: `continue` the co-op save, a `fresh` copy of yours, or the `same` save |
 | `BossHealthPerPlayer` | how much more health a boss has for each further player: `0.6` is 60 %. The host's number counts, as for the next three |

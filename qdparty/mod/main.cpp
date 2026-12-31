@@ -25,10 +25,14 @@ using namespace RC;
 using namespace RC::Unreal;
 
 namespace {
-StringType wide(const std::string& s) { return StringType(s.begin(), s.end()); }
+StringType wide(const std::string& s) { // from UTF-8: names can have any letters
+    std::wstring w(s.size(), L' ');
+    w.resize(static_cast<size_t>(MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), static_cast<int>(w.size()))));
+    return StringType(w.begin(), w.end());
+}
 
 struct Settings {
-    std::string name = "Player", address, key, autoStart, testLevel;
+    std::string name, address, key, autoStart, testLevel;
     std::string testEnemy;
     bool testWalk = false, testWatch = false;
     double testDownTime = 0;
@@ -70,7 +74,7 @@ struct Settings {
             if (eq == std::string::npos || line[0] == ';') continue;
             auto trim = [](std::string v) { const auto a = v.find_first_not_of(" \t\r"), b = v.find_last_not_of(" \t\r"); return a == std::string::npos ? std::string{} : v.substr(a, b - a + 1); };
             const auto k = trim(line.substr(0, eq)), v = trim(line.substr(eq + 1));
-            if (k == "Name" && !v.empty()) s.name = v;
+            if (k == "Name" && v != "Player") s.name = v; // "Player" was in the example file: nobody chose it
             if (k == "Address") s.address = v;
             if (k == "Key") s.key = v;
             if (k == "AutoStart") s.autoStart = v; // host or join: for tests
@@ -1163,7 +1167,10 @@ private:
         const auto s = Settings::load();
         connection.clock = seconds; connection.lag = s.testLag / 1000; connection.jitter = s.testJitter / 1000; connection.loss = s.testLoss / 100;
         closeSteamAt = 0; link.closeAll();
-        return {s.name, s.key, qdp::Game::build(), 25.0}; // loading a level can take over ten seconds
+        auto name = qdp::tidyName(s.name); // set by hand, or else the one from Steam
+        if (name.empty()) name = qdp::tidyName(steam.name());
+        if (name.empty()) name = "Player";
+        return {name, s.key, qdp::Game::build(), 25.0}; // loading a level can take over ten seconds
     }
     void host() {
         auto config = prepare(); const auto s = Settings::load();

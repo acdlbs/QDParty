@@ -11,6 +11,7 @@ public:
     bool start(SteamLink& link);
     bool running() const { return started; }
     uint64_t self() const { return me; }
+    std::string name() const; // what the player is called on Steam; empty without it
     std::function<void(const std::string& connect)> onInvitation; // the player accepted a friend's invitation
     struct Friend { uint64_t id = 0; std::string name; bool playing = false; }; // playing: this game
     std::vector<Friend> friends() const;  // those online, the ones in this game first
@@ -27,6 +28,7 @@ private:
     int (*countFriends)(void*, int) = nullptr;
     uint64_t (*friendAt)(void*, int, int) = nullptr;
     const char* (*nameOf)(void*, uint64_t) = nullptr;
+    const char* (*ownName)(void*) = nullptr;
     int (*stateOf)(void*, uint64_t) = nullptr;
     bool (*gameOf)(void*, uint64_t, void*) = nullptr;
     bool (*inviteUser)(void*, uint64_t, const char*) = nullptr;

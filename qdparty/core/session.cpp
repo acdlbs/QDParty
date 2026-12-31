@@ -11,6 +11,22 @@ enum Inner { User = 0, PlayerJoined = 1, PlayerLeft = 2 };
 bool newer(uint32_t a, uint32_t b) { return static_cast<int32_t>(a - b) > 0; }
 }
 
+std::string tidyName(std::string_view raw) {
+    std::string out;
+    for (size_t i = 0; i < raw.size();) {
+        const auto c = static_cast<uint8_t>(raw[i]);
+        const size_t n = c < 0x80 ? 1 : c >= 0xC2 && c < 0xE0 ? 2 : c >= 0xE0 && c < 0xF0 ? 3 : c >= 0xF0 && c < 0xF5 ? 4 : 0;
+        bool whole = n && i + n <= raw.size();
+        for (size_t k = 1; whole && k < n; ++k) whole = (static_cast<uint8_t>(raw[i + k]) & 0xC0) == 0x80;
+        if (!whole) { ++i; continue; }
+        if (out.size() + n > kMaxName) break;
+        if (c >= 0x20 && c != 0x7F && !(c == ' ' && out.empty())) out += raw.substr(i, n);
+        i += n;
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
 Writer Session::header(Kind k, uint64_t token) { Writer w; w.num(kMagic); w.num(static_cast<uint8_t>(k)); w.num(token); return w; }
 
 void Session::reset() { peers.clear(); names.clear(); st = State::Idle; me = 0; err.clear(); cutOff = false; lastHello = -1; }
@@ -75,7 +91,7 @@ void Session::update(double now) {
         if (now - lastHello >= kHelloEvery) {
             lastHello = now;
             Writer w = header(Kind::Hello, 0);
-            w.num(kProtocol); w.num(myNonce); w.str(cfg.key, 32); w.str(cfg.gameBuild, 64); w.str(cfg.name, 24);
+            w.num(kProtocol); w.num(myNonce); w.str(cfg.key, 32); w.str(cfg.gameBuild, 64); w.str(cfg.name, kMaxName);
             net.send(hostAt, w.out);
         }
         return;
@@ -104,7 +120,7 @@ void Session::update(double now) {
 
 void Session::handleHello(const Endpoint& from, Reader& r) {
     const auto protocol = r.num<uint16_t>(); const auto nonce = r.num<uint64_t>();
-    const auto key = r.str(32), build = r.str(64), name = r.str(24);
+    const auto key = r.str(32), build = r.str(64), name = r.str(kMaxName);
     if (!r.done() || key != cfg.key) return; // silence: do not reveal a session to someone without the key
     auto reject = [&](const char* why) { Writer w = header(Kind::Reject, nonce); w.str(why, 200); net.send(from, w.out); };
     if (protocol != kProtocol) return reject("The host has a different version of the mod.");
@@ -121,12 +137,12 @@ void Session::handleHello(const Endpoint& from, Reader& r) {
         names[id] = name.empty() ? "Player " + std::to_string(id + 1) : name;
     }
     Peer& p = peers[id];
-    Writer w = header(Kind::Welcome, nonce); w.num(p.token); w.num(static_cast<uint8_t>(id)); w.str(cfg.name, 24);
+    Writer w = header(Kind::Welcome, nonce); w.num(p.token); w.num(static_cast<uint8_t>(id)); w.str(cfg.name, kMaxName);
     net.send(from, w.out);
     if (!isNew) return;
     for (auto& [other, q] : peers) if (other != id) {
-        Writer a; a.num(static_cast<uint8_t>(id)); a.str(names[id], 24); queueReliable(q, 0, PlayerJoined, a.out);
-        Writer b; b.num(static_cast<uint8_t>(other)); b.str(names[other], 24); queueReliable(p, 0, PlayerJoined, b.out);
+        Writer a; a.num(static_cast<uint8_t>(id)); a.str(names[id], kMaxName); queueReliable(q, 0, PlayerJoined, a.out);
+        Writer b; b.num(static_cast<uint8_t>(other)); b.str(names[other], kMaxName); queueReliable(p, 0, PlayerJoined, b.out);
     }
     if (onJoin) onJoin(id, names[id]);
 }
@@ -143,7 +159,7 @@ void Session::handle(const Endpoint& from, std::span<const uint8_t> packet) {
         if (kind == Kind::Reject) { auto why = r.str(200); if (r.done()) fail(why); return; }
         if (kind != Kind::Welcome) return;
         Peer h; h.at = from; h.token = r.num<uint64_t>(); h.lastHeard = clock;
-        const int id = r.num<uint8_t>(); const auto hostName = r.str(24);
+        const int id = r.num<uint8_t>(); const auto hostName = r.str(kMaxName);
         if (!r.done() || id < 1 || id >= kMaxPlayers) return;
         me = id; peers[0] = std::move(h); names[0] = hostName; names[me] = cfg.name; st = State::Joined;
         if (onJoin) onJoin(0, hostName);
@@ -194,7 +210,7 @@ void Session::deliver(int peerId, Reader& r, bool reliable) {
         if (st != State::Joined) return;
         const int who = r.num<uint8_t>();
         if (!r.ok || who < 1 || who >= kMaxPlayers || who == me) return;
-        if (inner == PlayerJoined) { auto n = r.str(24); if (!r.done()) return; names[who] = n; if (onJoin) onJoin(who, n); }
+        if (inner == PlayerJoined) { auto n = r.str(kMaxName); if (!r.done()) return; names[who] = n; if (onJoin) onJoin(who, n); }
         else if (names.erase(who) && onLeave) onLeave(who);
         return;
     }
