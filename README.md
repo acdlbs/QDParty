@@ -132,7 +132,7 @@ traffic is not encrypted, so only play this way with friends.
 
 ## How finished is it?
 
-Version 0.18.0. Playable, and still young: expect some rough edges.
+Version 0.19.0. Playable, and still young: expect some rough edges.
 [What was tested, and known gaps](docs/TESTED.md).
 
 ## For developers

@@ -7,7 +7,7 @@ players who were down could still move and heal.
 **0.17.0 was played by friends too.** Dying there undid a player's items, levels and beaten boss, and left a hidden boss with its music;
 meal tickets and lit fires were not shared. 0.18.0 mends these.
 
-**0.18.0 has not been played over the internet yet.** Everything below was tried with two to four copies of the game on one PC, mostly by
+**0.19.0 has not been played over the internet yet.** Everything below was tried with two to four copies of the game on one PC, mostly by
 scripts that move the players and deal the blows. "Player 2" is a joined player. Some numbers are from earlier versions.
 
 ## New in 0.18.0
@@ -93,7 +93,7 @@ scripts that move the players and deal the blows. "Player 2" is a joined player.
 
 ## Not tested
 
-- 0.18.0 over the internet, and either Whale King fought by hand with friends.
+- 0.19.0 over the internet, and either Whale King fought by hand with friends.
 - A play-through to the end.
 - Four players against bosses: with four, only ordinary enemies were tried.
 - The gamepad button for marks, and gamepad buttons in the menu.
