@@ -1,12 +1,12 @@
-# QDParty: co-op for Queen's Domain
+# QDParty: multiplayer co-op mod for Queen's Domain
 
-Play Queen's Domain with up to three friends. Fight the same enemies, take on bosses side by side, and raise each other when it goes
+Play Queen's Domain in online co-op with up to three friends. Fight the same enemies, take on bosses side by side, and raise each other when it goes
 wrong. One download, and Steam invites: no port forwarding.
 
-**[Download the latest release](https://github.com/acdlbs/QueensDomainCoop-Mod/releases/latest)** · [Install](#install) ·
+**[Download the latest release](https://github.com/acdlbs/QDParty/releases/latest)** · [Install](#install) ·
 [How to play](#how-to-play) · [Something wrong?](#something-wrong)
 
-![Two players fighting a dragon](docs/images/dragon.jpg)
+![Two players fighting a dragon in Queen's Domain multiplayer](docs/images/dragon.jpg)
 
 ## Features
 
@@ -37,7 +37,7 @@ wrong. One download, and Steam invites: no port forwarding.
 
 Everyone who plays needs the same version.
 
-1. Download `QDParty-<version>.zip` from the [latest release](https://github.com/acdlbs/QueensDomainCoop-Mod/releases/latest).
+1. Download `QDParty-<version>.zip` from the [latest release](https://github.com/acdlbs/QDParty/releases/latest).
 2. In Steam, right-click Queen's Domain, then *Manage*, *Browse local files*.
 3. Close the game and unzip everything into the folder that opened.
 4. Start the game from Steam, load your save and press **F9**.
@@ -94,6 +94,18 @@ Prefer to share finds? The host can set *Items when you host* to *shared by all*
 
 The host can change these in [`qdparty.ini`](qdparty/README.md#settings).
 
+## Questions
+
+**Does Queen's Domain have multiplayer?** The game itself is single-player. This mod adds online co-op for 2 to 4 players.
+
+**Which version of the game does it need?** The PC version on Steam. Everyone needs their own copy of the game and the same version of the mod.
+
+**Do I have to open ports or run a server?** No. One of you hosts and invites the others through Steam.
+
+**Is it free?** Yes, and the source is here.
+
+**Can I use my own character and save?** Yes. Co-op starts from a copy of your save, so your own stays as it is.
+
 ## Something wrong?
 
 | | |
@@ -105,7 +117,7 @@ The host can change these in [`qdparty.ini`](qdparty/README.md#settings).
 | "Bad connection" | use a cable, stop downloads, or let somebody else host |
 | You want your own save back | F9, *Return to your own save*, after leaving. Backups are in `QDPartyBackups` |
 
-Found a bug? [Open an issue](https://github.com/acdlbs/QueensDomainCoop-Mod/issues) and say what happened, how many of you played and who
+Found a bug? [Open an issue](https://github.com/acdlbs/QDParty/issues) and say what happened, how many of you played and who
 hosted. `qdparty.log` in `ue4ss\Mods\QDParty` helps, but can hold names and a join key: take those out before you post it, and never share
 `qdparty.last`. Each start of the game begins a new log.
 
