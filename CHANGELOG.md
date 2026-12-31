@@ -2,6 +2,14 @@
 
 Everyone who plays together needs the same version. The section of a version is shown with its release on GitHub and Nexus Mods.
 
+## 0.18.0
+
+- Dying no longer costs you items, levels or beaten bosses since your last rest. You still wake at your last checkpoint.
+- Items picked up before dying can no longer be picked up again.
+- A boss the host has already beaten stays hidden, and its fight and music no longer start for the others.
+- Fires lit with magic fire are lit for everyone.
+- When the host shares items, a meal also brings its meal ticket.
+
 ## 0.17.0
 
 - Teammates see what you throw and shoot: knives, axes, bombs, fireballs, hammers and shots.
