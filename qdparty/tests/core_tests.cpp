@@ -307,6 +307,14 @@ int main() {
         CHECK(tidyName(std::string(40, 'a')) == std::string(kMaxName, 'a')); CHECK(tidyName(std::string(23, 'a') + "\xC3\xA9") == std::string(23, 'a')); CHECK(tidyName(std::string(22, 'a') + "\xC3\xA9") == std::string(22, 'a') + "\xC3\xA9");
         CHECK(tidyName("\xE7\x8E\x8B\xF0\x9F\x90\x9F") == "\xE7\x8E\x8B\xF0\x9F\x90\x9F"); CHECK(tidyName("a\xFF\xE7\x8E") == "a"); CHECK(tidyName("\xC3" "b") == "b");
     }
+    { // enemies that lie in wait, and effects let off once
+        for (int i = 0; i < 16; ++i) { EnemyBatch m; EnemyBatch::Enemy e; e.id = 5; e.hp = 7; e.awake = true; e.hidden = i & 1; e.trap = i & 2; e.guarded = i & 4; e.untouchable = i & 8; m.enemies.push_back(e); auto d = m.encode(); Reader r(d); r.num<uint8_t>(); const auto o = EnemyBatch::decode(r); CHECK(o && o->enemies[0].hidden == e.hidden && o->enemies[0].trap == e.trap && o->enemies[0].guarded == e.guarded && o->enemies[0].untouchable == e.untouchable && o->enemies[0].awake && !o->enemies[0].dead && !o->enemies[0].absent && o->enemies[0].hp == 7); }
+        Burst b; b.sent = 2.5; b.enemy = 9; b.asset = "/Game/FX/Splash.Splash"; b.attached = true; b.socket = "RoarCenter"; b.pos = {1, 2, 3}; b.rot = {4, 5, 6}; b.scale = {14, 14, 14}; b.order = -1;
+        auto d = b.encode(); Reader r(d); r.num<uint8_t>(); const auto o = Burst::decode(r); CHECK(o && o->enemy == 9 && o->asset == b.asset && o->attached && o->socket == b.socket && o->pos.z == 3 && o->rot.x == 4 && o->scale.y == 14 && o->order == -1);
+        for (size_t i = 1; i < d.size(); ++i) { Reader q(std::span(d).first(i)); q.num<uint8_t>(); CHECK(!Burst::decode(q)); }
+        for (const char* bad : {"/Engine/X.X", "C:/x", "/Game/../x", ""}) { b.asset = bad; d = b.encode(); Reader q(d); q.num<uint8_t>(); CHECK(!Burst::decode(q)); }
+        b.asset = "/Game/X.X"; b.scale = {5000, 1, 1}; d = b.encode(); { Reader q(d); q.num<uint8_t>(); CHECK(!Burst::decode(q)); }
+    }
     { // enemy targeting
         using C = std::array<Candidate, 4>; Threat t;
         CHECK(t.pick(C{}, 0) == -1); CHECK(t.pick(C{{{true, 2000}, {true, 500}}}, 1) == 1); // the nearer one, not the host

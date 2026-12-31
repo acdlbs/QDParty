@@ -2,8 +2,11 @@
 
 Everyone who plays together needs the same version. The section of a version is shown with its release on GitHub and Nexus Mods.
 
-## Next
+## 0.20.0
 
+- The Whale King in the Aqua Ruins can be hurt by everyone. Until now only the host's blows counted.
+- Enemies that lie in wait, such as the crowned fish, come out for everyone and can be hit by everyone. They could stay invisible for joined players.
+- Everyone sees the effects of enemies' attacks, such as the water that gathers around the crowned fish before its blast, and the Whale King's splashes.
 - Teammates see your Steam name. `Name` in `qdparty.ini` is only needed for a different one, or without Steam.
 
 ## 0.19.0

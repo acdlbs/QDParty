@@ -2,6 +2,8 @@
 #include "reflect.hpp"
 #include <Unreal/Property/FArrayProperty.hpp>
 #include <Unreal/Property/FStructProperty.hpp>
+#include <Unreal/FFrame.hpp>
+#include <chrono>
 #include <format>
 
 namespace qdp {
@@ -103,6 +105,83 @@ void give(UObject* part, const BeamLook& l) {
 }
 } // namespace
 
+// The effects that enemies let off without keeping hold of them can only be noticed as they are made.
+void Beams::start() {
+    active = this;
+    static bool hooked = false;
+    if (hooked) return;
+    hooked = true;
+    for (const auto* name : {STR("/Script/Niagara.NiagaraFunctionLibrary:SpawnSystemAtLocation"), STR("/Script/Niagara.NiagaraFunctionLibrary:SpawnSystemAttached")}) {
+        auto* f = UObjectGlobals::StaticFindObject<UFunction*>(nullptr, nullptr, name);
+        if (!f) { log(StringType(STR("not found: ")) + name); continue; }
+        UObjectGlobals::RegisterHook(f, [](UnrealScriptFunctionCallableContext&, void*) {}, [](UnrealScriptFunctionCallableContext& c, void*) {
+            auto* from = c.TheStack.Object() == c.Context ? c.TheStack.PreviousFrame() : &c.TheStack; // the frame can be the function's own
+            if (active && from && from->Object() && c.RESULT_DECL) active->letOff(from->Object(), from->Node(), *static_cast<UObject**>(c.RESULT_DECL)); // only from scripts
+        }, nullptr);
+    }
+}
+static double secondsNow() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+void Beams::letOff(UObject* by, UFunction* in, UObject* effect) {
+    if (!effect || !in || fresh.size() >= 60) return;
+    bool part = false;
+    UObject* enemy = enemyBehind(by, part);
+    if (!enemy || part) return; // shots and puddles have their own copies
+    // Blood, deaths and ailments follow from what every game does by itself.
+    static const FName base(STR("EnemyBase_C"), FNAME_Add), struck(STR("TryApplyDamage"), FNAME_Add), horn(STR("DoHornBreak"), FNAME_Add);
+    if (const FName n = in->GetNamePrivate(); n == struck || n == horn || !in->GetOuterPrivate() || in->GetOuterPrivate()->GetNamePrivate() == base) return;
+    fresh.push_back({FWeakObjectPtr(effect), FWeakObjectPtr(enemy), secondsNow()});
+}
+void Beams::tellBursts(Enemies& enemies) {
+    for (const auto& f : fresh) {
+        UObject *fx = f.effect.Get(), *enemy = f.enemy.Get();
+        if (!fx || !enemy || std::any_of(going.begin(), going.end(), [&](const auto& g) { return g.first.second == fx; })) continue; // a beam: followed as one
+        Burst b; b.sent = f.at; b.enemy = enemies.idOf(enemy);
+        UObject* asset = objectProperty(fx, STR("Asset"));
+        if (!b.enemy || !asset) continue;
+        b.asset = pathOf(asset);
+        const auto* bound = valueOf<Vec3>(fx, STR("RelativeLocation")); const auto* turned = valueOf<Vec3>(fx, STR("RelativeRotation")); const auto* size = valueOf<Vec3>(fx, STR("RelativeScale3D"));
+        b.attached = objectProperty(fx, STR("AttachParent")) && objectProperty(fx, STR("AttachParent")) == objectProperty(enemy, STR("Mesh"));
+        if (b.attached && bound && turned && size) {
+            b.pos = *bound; b.rot = *turned; b.scale = *size;
+            if (const auto* s = valueOf<FName>(fx, STR("AttachSocketName"))) b.socket = plain(s->ToString());
+        } else { const BeamLook l = lookOf(fx, true); b.attached = false; b.pos = l.pos; b.rot = l.rot; b.scale = l.scale; }
+        if (const auto* order = valueOf<int32>(fx, STR("TranslucencySortPriority"))) b.order = static_cast<int8_t>(std::clamp(*order, -100, 100));
+        if (b.asset.starts_with("/Game/") && let.size() < 100) let.push_back(std::move(b));
+    }
+    fresh.clear();
+}
+void Beams::showBursts(double show, AActor* me, Enemies& enemies) {
+    const double now = secondsNow();
+    for (const auto& f : fresh) if (UObject *fx = f.effect.Get(), *enemy = f.enemy.Get(); fx && enemy) if (const uint32_t id = enemies.idOf(enemy)) if (UObject* asset = objectProperty(fx, STR("Asset"))) own.push_back({id, pathOf(asset), f.at});
+    fresh.clear();
+    std::erase_if(own, [&](const Own& o) { return now - o.at > 2.5; });
+    std::erase_if(playing, [&](const LetOff& p) { // none may stay on for good
+        UObject* fx = p.effect.Get();
+        if (fx && now - p.at < 8) return false;
+        if (fx) Call(fx, STR("Deactivate")).run();
+        return true;
+    });
+    std::erase_if(bursts, [&](const Burst& b) {
+        if (b.sent > show) return false;
+        UObject* enemy = enemies.synced(b.enemy);
+        if (!enemy || !me || show - b.sent > 1.5) return true;
+        if (const auto o = std::find_if(own.begin(), own.end(), [&](const Own& x) { return x.enemy == b.enemy && x.asset == b.asset; }); o != own.end()) { own.erase(o); ++burstsOwn; return true; }
+        UObject* asset = loadAsset(StringType(b.asset.begin(), b.asset.end()).c_str());
+        if (!asset || asset->GetClassPrivate()->GetName() != STR("NiagaraSystem")) { ++failed; return true; }
+        Call spawn(UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Niagara.Default__NiagaraFunctionLibrary")), b.attached ? STR("SpawnSystemAttached") : STR("SpawnSystemAtLocation"));
+        spawn.set(STR("SystemTemplate"), asset).set(STR("Location"), b.pos).set(STR("Rotation"), b.rot).set(STR("bAutoDestroy"), true).set(STR("bAutoActivate"), true);
+        if (b.attached) spawn.set(STR("AttachToComponent"), objectProperty(enemy, STR("Mesh"))).set(STR("AttachPointName"), FName(StringType(b.socket.begin(), b.socket.end()).c_str(), FNAME_Add)).set(STR("LocationType"), uint8_t{0});
+        else spawn.set(STR("WorldContextObject"), static_cast<UObject*>(me)).set(STR("Scale"), b.scale);
+        UObject* fx = spawn.run() ? spawn.get<UObject*>(STR("ReturnValue")) : nullptr;
+        if (!fx) { ++failed; return true; }
+        if (b.attached && (b.scale - Vec3{1, 1, 1}).length() > 0.01f) Call(fx, STR("SetRelativeScale3D")).set(STR("NewScale3D"), b.scale).run();
+        if (b.order) Call(fx, STR("SetTranslucentSortPriority")).set(STR("NewTranslucentSortPriority"), static_cast<int32>(b.order)).run();
+        ++burstsShown;
+        playing.push_back({FWeakObjectPtr(fx), FWeakObjectPtr(enemy), now});
+        return true;
+    });
+}
+
 void Beams::acting(UObject* action) { if (actions.size() < 100) actions.push_back(FWeakObjectPtr(action)); }
 
 Beams::Report Beams::report(double now, const std::vector<Vec3>& players, Enemies& enemies) {
@@ -144,6 +223,7 @@ Beams::Report Beams::report(double now, const std::vector<Vec3>& players, Enemie
         return false;
     });
     std::erase_if(going, [&](const auto& x) { if (!x.second.found) out.ended.push_back({now, x.second.id}); return !x.second.found; });
+    tellBursts(enemies);
     return out;
 }
 
@@ -155,6 +235,7 @@ void Beams::receive(const BeamStates& s) { for (const auto& b : s.beams) if (con
 void Beams::receive(const BeamEnd& e) { if (const auto c = copies.find(e.id); c != copies.end()) c->second.end = e.sent; }
 
 void Beams::follow(double show, AActor* me, Enemies& enemies) {
+    showBursts(show, me, enemies);
     for (auto it = copies.begin(); it != copies.end();) {
         Copy& c = it->second;
         if (c.what.sent > show) { ++it; continue; }
@@ -197,7 +278,7 @@ void Beams::follow(double show, AActor* me, Enemies& enemies) {
 
 void Beams::stop() {
     for (auto& [id, c] : copies) if (UObject* p = c.part.Get()) { if (c.what.asset.empty()) Call(p, STR("SetVisibility")).set(STR("bNewVisibility"), false).run(); else Call(p, STR("Deactivate")).run(); }
-    copies.clear(); going.clear(); actions.clear();
+    copies.clear(); going.clear(); actions.clear(); fresh.clear(); own.clear(); bursts.clear(); playing.clear(); let.clear(); active = nullptr;
 }
 
 std::string Beams::status() const {

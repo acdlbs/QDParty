@@ -11,7 +11,7 @@ namespace qdp {
 constexpr float kWorldLimit = 4'000'000.f; // 40 km: anything further is a bad packet
 inline bool sane(Vec3 v) { return std::abs(v.x) < kWorldLimit && std::abs(v.y) < kWorldLimit && std::abs(v.z) < kWorldLimit; }
 
-enum class Msg : uint8_t { PlayerState = 1, ShotSpawn, ShotStates, ShotEnd, Enemies, Hurt, EnemyHit, EnemyAnim, WorldChange, HazardSpawn, HazardStates, HazardEnd, Summon, Rest, Wake, Stage, Scene, BeamBegin, BeamStates, BeamEnd, Ping, Thrown, ThrownStates, ThrownEnd };
+enum class Msg : uint8_t { PlayerState = 1, ShotSpawn, ShotStates, ShotEnd, Enemies, Hurt, EnemyHit, EnemyAnim, WorldChange, HazardSpawn, HazardStates, HazardEnd, Summon, Rest, Wake, Stage, Scene, BeamBegin, BeamStates, BeamEnd, Ping, Thrown, ThrownStates, ThrownEnd, Burst };
 constexpr uint8_t kNobody = 255; // no player in particular
 
 // What a hit does besides its damage. Every one is something the game does to its own player.
@@ -141,7 +141,9 @@ struct ThrownEnd {
 // Where the host's enemies are. An enemy is named by its spawner, which the level places alike in every game.
 struct EnemyBatch {
     // awake: it has noticed someone. boss: part of a boss fight. absent: the host's game has no such enemy now.
-    struct Enemy { uint32_t id = 0; Vec3 pos; float yaw = 0; bool dead = false; float hp = 0; bool awake = false, boss = false, absent = false; };
+    // hidden: not to be seen yet, as a fish still under water. trap: it lies in wait. guarded: nothing hurts it until it has come out.
+    // untouchable: whatever is thrown or swung goes through it.
+    struct Enemy { uint32_t id = 0; Vec3 pos; float yaw = 0; bool dead = false; float hp = 0; bool awake = false, boss = false, absent = false, hidden = false, trap = false, guarded = false, untouchable = false; };
     static constexpr size_t kMax = 45; // fits one packet
     double sent = 0;
     uint32_t level = 0;
@@ -156,7 +158,7 @@ struct EnemyBatch {
         const size_t n = std::min(enemies.size(), kMax); w.num(static_cast<uint8_t>(n));
         for (size_t i = 0; i < n; ++i) {
             const auto& e = enemies[i];
-            w.num(e.id); w.vec(e.pos); w.num(static_cast<int16_t>(std::clamp(e.yaw, -180.f, 180.f) * 180.f)); w.num(static_cast<uint8_t>(int(e.dead) | int(e.awake) << 1 | int(e.boss) << 2 | int(e.absent) << 3)); w.num(e.hp);
+            w.num(e.id); w.vec(e.pos); w.num(static_cast<int16_t>(std::clamp(e.yaw, -180.f, 180.f) * 180.f)); w.num(static_cast<uint8_t>(int(e.dead) | int(e.awake) << 1 | int(e.boss) << 2 | int(e.absent) << 3 | int(e.hidden) << 4 | int(e.trap) << 5 | int(e.guarded) << 6 | int(e.untouchable) << 7)); w.num(e.hp);
         }
         return w.out;
     }
@@ -164,7 +166,7 @@ struct EnemyBatch {
         EnemyBatch b; b.sent = r.num<double>(); b.level = r.num<uint32_t>(); b.toughness = r.num<float>(); b.sturdy = r.num<float>(); b.fierce = r.num<float>(); b.sharing = r.num<uint8_t>() != 0; for (auto& c : b.counted) c = r.num<uint32_t>(); const size_t n = r.num<uint8_t>();
         if (!r.ok || n > kMax || !(b.toughness >= 1 && b.toughness <= 10) || !(b.sturdy >= 1 && b.sturdy <= 10) || !(b.fierce >= 1 && b.fierce <= 30)) return std::nullopt;
         for (size_t i = 0; i < n; ++i) {
-            Enemy e; e.id = r.num<uint32_t>(); e.pos = r.vec(); e.yaw = r.num<int16_t>() / 180.f; const auto f = r.num<uint8_t>(); e.dead = f & 1; e.awake = f & 2; e.boss = f & 4; e.absent = f & 8; e.hp = r.num<float>();
+            Enemy e; e.id = r.num<uint32_t>(); e.pos = r.vec(); e.yaw = r.num<int16_t>() / 180.f; const auto f = r.num<uint8_t>(); e.dead = f & 1; e.awake = f & 2; e.boss = f & 4; e.absent = f & 8; e.hidden = f & 16; e.trap = f & 32; e.guarded = f & 64; e.untouchable = f & 128; e.hp = r.num<float>();
             if (!r.ok || !sane(e.pos)) return std::nullopt;
             b.enemies.push_back(e);
         }
@@ -383,6 +385,22 @@ struct BeamBegin {
     static std::optional<BeamBegin> decode(Reader& r) {
         BeamBegin b; b.sent = r.num<double>(); b.id = r.num<uint32_t>(); b.enemy = r.num<uint32_t>(); b.part = r.str(60); b.asset = r.str(200);
         if (!b.look.read(r) || !r.done() || !std::isfinite(b.sent) || b.part.empty() || (!b.asset.empty() && (!b.asset.starts_with("/Game/") || b.asset.find("..") != std::string::npos))) return std::nullopt;
+        return b;
+    }
+};
+// Host to everyone: an effect that an enemy's own script let off and forgot: a charge, a splash, an explosion's look. It hurts nobody.
+struct Burst {
+    double sent = 0;
+    uint32_t enemy = 0;
+    std::string asset;
+    bool attached = false; // to the enemy's body: the place is then as seen from it
+    std::string socket;
+    Vec3 pos, rot, scale{1, 1, 1};
+    int8_t order = 0;      // which see-through things are drawn over which
+    Bytes encode() const { Writer w; w.num(static_cast<uint8_t>(Msg::Burst)); w.num(sent); w.num(enemy); w.str(asset, 200); w.num(static_cast<uint8_t>(attached)); w.str(socket, 60); w.vec(pos); w.vec(rot); w.vec(scale); w.num(order); return w.out; }
+    static std::optional<Burst> decode(Reader& r) {
+        Burst b; b.sent = r.num<double>(); b.enemy = r.num<uint32_t>(); b.asset = r.str(200); const auto a = r.num<uint8_t>(); b.attached = a != 0; b.socket = r.str(60); b.pos = r.vec(); b.rot = r.vec(); b.scale = r.vec(); b.order = r.num<int8_t>();
+        if (!r.done() || a > 1 || !std::isfinite(b.sent) || !sane(b.pos) || !sane(b.rot) || !(b.scale.length() < 1000) || !b.asset.starts_with("/Game/") || b.asset.find("..") != std::string::npos) return std::nullopt;
         return b;
     }
 };

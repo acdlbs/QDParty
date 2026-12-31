@@ -1,6 +1,7 @@
 // For tests only, asked for with TestTrials in the settings: does what a player would have to walk to and do by hand.
 #include "reflect.hpp"
 #include <format>
+#include <Unreal/Property/FBoolProperty.hpp>
 #include <Unreal/Property/FStructProperty.hpp>
 #include <Unreal/Property/FArrayProperty.hpp>
 
@@ -101,6 +102,7 @@ std::string tryOut(const std::string& all, AActor* me, Vec3 at) {
         if (what == "place") { if (std::sscanf(arg.c_str(), "%f %f %f", &v.x, &v.y, &v.z) != 3) return "bad place" + tail; }
         else { // or any other class, by its full name
             goal = closest(STR("EnemySpawner_C"), at, [&](UObject* x) { return has(x, arg); });
+            if (!goal) goal = closest(STR("EnemySpawner_C"), at, [&](UObject* x) { UObject* d = objectProperty(x, STR("EnemyData")); return d && plain(d->GetName()).find(arg) != std::string::npos; });
             if (!goal) goal = closest(StringType(arg.begin(), arg.end()).c_str(), at, [](UObject*) { return true; });
             if (!goal) return "no spawner" + tail;
             v = placeOf(goal) + Vec3{500, 0, 150};
@@ -178,6 +180,38 @@ std::string tryOut(const std::string& all, AActor* me, Vec3 at) {
         setObject(a, STR("Instigator"), me);
         strong(a);
         return (Call(gameplayStatics(), STR("FinishSpawningActor")).set(STR("Actor"), a).set(STR("SpawnTransform"), where_).run() ? "threw" : "could not throw") + tail;
+    }
+    if (what == "sight") { // the enemies of this kind near here: can they be seen, touched and hurt?
+        std::vector<UObject*> all_; UObjectGlobals::FindAllOf(STR("EnemyBase_C"), all_);
+        const auto touch = [](UObject* part) { Call c(part, STR("GetCollisionEnabled")); return c.run() ? int(c.get<uint8_t>(STR("ReturnValue"))) : -1; };
+        std::string s = "sight" + tail + ":";
+        for (auto* o : all_) if (has(o, arg) && (placeOf(o) - at).length() < 9000) {
+            auto* hidden = o->GetPropertyByNameInChain(STR("bHidden"));
+            const auto* hp = valueOf<float>(o, STR("HP"));
+            s += "\n    sight " + plain(o->GetClassPrivate()->GetName()) + (hidden && static_cast<FBoolProperty*>(hidden)->GetPropertyValueInContainer(o) ? " HIDDEN" : " shown") + " capsule " + std::to_string(touch(objectProperty(o, STR("CapsuleComponent")))) + " mesh " + std::to_string(touch(objectProperty(o, STR("Mesh"))))
+                + (flag(o, STR("InTrapMode")) ? " in-trap" : "") + (flag(o, STR("bIsAIDisabled")) ? " ai-off" : "") + (flag(objectProperty(o, STR("OwningSpawner")), STR("DisableDamageTillTrapTriggered")) ? " guarded" : "") + (flag(o, STR("bAggrod")) ? " awake" : "") + (flag(o, STR("bDead")) ? " dead" : "") + " hp " + std::to_string(int(hp ? *hp : -1)) + " at " + where(placeOf(o)) + ", " + std::to_string(int((placeOf(o) - at).length() / 100)) + " m away";
+        }
+        return s;
+    }
+    if (what == "pelt") { // <part of an enemy's class> <weapon, as for throw>: thrown at it from 6 m away, to be stopped by whatever stops a throw
+        const auto cut = arg.find(' '); const std::string word = arg.substr(0, cut), weapon = cut == std::string::npos ? "" : arg.substr(cut + 1);
+        UObject* o = closest(STR("EnemyBase_C"), at, [&](UObject* x) { return has(x, word) && !flag(x, STR("bDead")); });
+        const auto path = "/Game/Items/Weapons/" + weapon + "." + weapon.substr(weapon.rfind('/') + 1) + "_C";
+        UObject* c = loadAsset(StringType(path.begin(), path.end()).c_str());
+        if (!o || !c) return "nothing to pelt" + tail;
+        UObject* mesh = objectProperty(o, STR("Mesh"));
+        Call bounds(UObjectGlobals::StaticFindObject<UObject*>(nullptr, nullptr, STR("/Script/Engine.Default__KismetSystemLibrary")), STR("GetComponentBounds"));
+        const Vec3 middle = bounds.set(STR("Component"), mesh).run() ? bounds.get<Vec3>(STR("Origin")) : placeOf(o), size = bounds.get<Vec3>(STR("BoxExtent"));
+        Vec3 way_ = middle - at; way_.z = 0; way_ = way_ * (1 / std::max(way_.length(), 1.f));
+        const Vec3 from = middle - way_ * (600 + std::min(std::max(size.x, size.y), 1500.f));
+        const Transform where_ = placed(from, {0, std::atan2(way_.y, way_.x) * 57.29578f, 0});
+        Call begin(gameplayStatics(), STR("BeginDeferredActorSpawnFromClass"));
+        begin.set(STR("WorldContextObject"), static_cast<UObject*>(me)).set(STR("ActorClass"), c).set(STR("SpawnTransform"), where_).set(STR("CollisionHandlingOverride"), uint8_t{1}).set(STR("Owner"), static_cast<UObject*>(me));
+        AActor* a = begin.run() ? begin.get<AActor*>(STR("ReturnValue")) : nullptr;
+        if (!a) return "could not pelt" + tail;
+        setObject(a, STR("Instigator"), me);
+        if (float* d = shotDamage(a)) *d = 200;
+        return (Call(gameplayStatics(), STR("FinishSpawningActor")).set(STR("Actor"), a).set(STR("SpawnTransform"), where_).run() ? "pelted" : "could not pelt") + tail + " from " + where(from) + " towards " + where(middle);
     }
     if (what == "call") { // <class> <function>: on the nearest one
         const auto cut = arg.find(' '); const std::string cls = arg.substr(0, cut), fn = cut == std::string::npos ? "" : arg.substr(cut + 1);

@@ -504,10 +504,16 @@ void TeammateBody::remove() {
     clip = nullptr; clipUntil = 0; lookShown = -1;
 }
 
+bool isHidden(UObject* actor) {
+    static FBoolProperty* p = nullptr;
+    if (!p && actor) p = static_cast<FBoolProperty*>(actor->GetPropertyByNameInChain(STR("bHidden"))); // the engine's own, so it stays
+    return p && actor && p->GetPropertyValueInContainer(actor);
+}
 constexpr float kEnemyRange = 10'000.f; // 100 m around any player
 bool flag(UObject* o, const TCHAR* name) { const auto* b = valueOf<bool>(o, name); return b && *b; }
 namespace {
 void setAIDisabled(UObject* enemy, bool disabled) { if (auto* b = valueOf<bool>(enemy, STR("bIsAIDisabled"))) *b = disabled; }
+int touchOf(UObject* part) { Call c(part, STR("GetCollisionEnabled")); return c.run() ? c.get<uint8_t>(STR("ReturnValue")) : -1; } // 0: nothing; -1: unknown
 float* hpOf(UObject* enemy) { return valueOf<float>(enemy, STR("HP")); }
 UObject* animInstance(UObject* enemy) {
     Call get(objectProperty(enemy, STR("Mesh")), STR("GetAnimInstance"));
@@ -599,10 +605,14 @@ std::vector<EnemyBatch> Enemies::report(double now, uint32_t level, const std::v
         // it stopped: the message that says where may be lost.
         const float yaw = wrapDegrees(static_cast<float>(e->K2_GetActorRotation().GetYaw())), hp = hpOf(e) ? *hpOf(e) : 0;
         if ((was.sentAt - at).length() > 1 || std::abs(wrapDegrees(was.sentYaw - yaw)) > 1 || was.sentHp != hp || flag(e, STR("bAggrod"))) was.changed = now;
+        const bool trap = flag(e, STR("InTrapMode")), hiddenHere = isHidden(e), dead = flag(e, STR("bDead"));
+        const bool guarded = (trap || flag(e, STR("bIsAIDisabled"))) && flag(objectProperty(e, STR("OwningSpawner")), STR("DisableDamageTillTrapTriggered"));
+        const bool untouchable = d < 6000 && !dead ? touchOf(objectProperty(e, STR("CapsuleComponent"))) == 0 : (was.state & 8) != 0;
+        if (const int state = int(hiddenHere) | int(trap) << 1 | int(guarded) << 2 | int(untouchable) << 3; state != was.state) { was.state = state; was.changed = now; }
         const bool still = now - was.changed > 0.3;
         if (all ? still && d > 4000 && now - was.sent < 0.19 : still || d > 4000) continue;
         was.sentAt = at; was.sentYaw = yaw; was.sentHp = hp; was.sent = now;
-        found.push_back({d, {id, at, wrapDegrees(static_cast<float>(e->K2_GetActorRotation().GetYaw())), flag(e, STR("bDead")), hpOf(e) ? *hpOf(e) : 0, flag(e, STR("bAggrod")), inBossFight(e), false}});
+        found.push_back({d, {id, at, wrapDegrees(static_cast<float>(e->K2_GetActorRotation().GetYaw())), flag(e, STR("bDead")), hpOf(e) ? *hpOf(e) : 0, flag(e, STR("bAggrod")), inBossFight(e), false, hiddenHere, trap, guarded, untouchable}});
     }
     // The nearest first: when there are too many for a few packets, the far ones are left out.
     std::sort(found.begin(), found.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
@@ -687,6 +697,10 @@ void Enemies::receive(const EnemyBatch& batch, double now) {
         t.dead = e.dead;
         t.hostHp = e.hp;
         t.awake = e.awake; t.boss = e.boss; t.at = e.pos;
+        if (!e.dead) {
+            if (e.hidden && !t.hidden) t.hiddenSince = now;
+            t.hidden = e.hidden; t.trap = e.trap; t.guarded = e.guarded; t.untouchable = e.untouchable;
+        }
         if (!e.dead) if (const auto h = hidden.find(e.id); h != hidden.end()) { hide(e.id, h->second, false); hidden.erase(h); }
     }
 }
@@ -1014,6 +1028,31 @@ std::vector<EnemyBatch> Enemies::missing(double now, uint32_t level, Vec3 host) 
     return out;
 }
 
+// An enemy that lies in wait comes out by its own script, which rests here. What that changes is taken from the host's: without it, it
+// would stay out of sight, could not be touched, and would shrug off every hit.
+void Enemies::settle(AActor* e, Track& t, double now) {
+    if (auto* trap = valueOf<bool>(e, STR("InTrapMode")); trap && *trap && !t.trap) *trap = false; // else every hit would let it come out again
+    if (UObject* s = objectProperty(e, STR("OwningSpawner"))) {
+        if (auto* guard = valueOf<bool>(s, STR("DisableDamageTillTrapTriggered")); guard && *guard && !t.guarded) { *guard = false; t.unguarded = true; }
+        else if (t.guarded) guardAgain(s, t);
+    }
+    // This player may have set it off here a moment before the host's game hears of it.
+    if (const bool is = isHidden(e); is != t.hidden && (!t.hidden || now - t.hiddenSince > 2)) e->SetActorHiddenInGame(t.hidden);
+    if (now < t.nextTouch) return;
+    t.nextTouch = now + 0.2;
+    UObject* capsule = objectProperty(e, STR("CapsuleComponent"));
+    const int touch = touchOf(capsule);
+    if (touch < 0 || (touch == 0) == t.untouchable || (t.untouchable && now - t.hiddenSince < 2)) return;
+    Call(capsule, STR("SetCollisionEnabled")).set(STR("NewType"), uint8_t(t.untouchable ? 0 : 3)).run();
+    if (valueOf<bool>(e, STR("SillyFish"))) // the only kind that takes its body out of the way as well
+        Call(objectProperty(e, STR("Mesh")), STR("SetCollisionEnabled")).set(STR("NewType"), uint8_t(t.untouchable ? 0 : 3)).run();
+}
+void Enemies::guardAgain(UObject* spawner, Track& t) {
+    if (!t.unguarded) return;
+    t.unguarded = false;
+    if (auto* guard = valueOf<bool>(spawner, STR("DisableDamageTillTrapTriggered"))) *guard = true;
+}
+
 void Enemies::follow(double now, uint32_t level, Vec3 me) {
     stats = {};
     const double show = shownNow = clock.show(now);
@@ -1076,6 +1115,7 @@ void Enemies::follow(double now, uint32_t level, Vec3 me) {
         AActor* e = s == spawners.end() ? nullptr : managedEnemy(s->second);
         if (silent(t.heard) > 1) { // out of the host's range: this game runs it again
             if (e && t.shownAwake) Call(e, STR("ForceUnaggro")).run();
+            if (s != spawners.end()) guardAgain(s->second.Get(), t);
             if (const auto m = makes.find(it->first); m != makes.end()) { if (e && !flag(e, STR("bDead"))) e->K2_DestroyActor(); makes.erase(m); } // the host's is gone
             else if (e && t.driven) setAIDisabled(e, false);
             it = tracks.erase(it);
@@ -1119,6 +1159,7 @@ void Enemies::follow(double now, uint32_t level, Vec3 me) {
             } else if (!t.dead) {
                 setAIDisabled(e, true);
                 t.driven = true;
+                settle(e, t, now);
                 // The boss's health bar and music come with its waking up, which its resting AI does not do here.
                 if (const bool awake = t.awake && (t.at - me).length() < 8000; t.boss && awake != t.shownAwake) {
                     if (Call(e, awake ? STR("Aggrod") : STR("ForceUnaggro")).run()) t.shownAwake = awake;
@@ -1364,6 +1405,7 @@ uint32_t Enemies::killNearest(Vec3 to) {
 }
 
 void Enemies::release() {
+    for (auto& [id, t] : tracks) if (const auto s = spawners.find(id); s != spawners.end()) guardAgain(s->second.Get(), t);
     for (auto& [id, t] : tracks) if (auto* e = t.enemy.Get(); e && t.driven) { if (t.shownAwake) Call(e, STR("ForceUnaggro")).run(); setAIDisabled(e, false); }
     for (auto& [id, h] : hidden) hide(id, h, false);
     for (auto& [id, m] : makes) { if (auto* e = static_cast<AActor*>(m.enemy.Get())) e->K2_DestroyActor(); spawners.erase(id); }

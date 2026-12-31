@@ -31,8 +31,8 @@ All traffic goes through the host. It uses Steam's relays, so nobody opens a por
 
 - **Unreliable messages** carry what is soon out of date: players 30 times a second; enemies 30 times a second near players and up to
   15 times further away; shots, hazards and beams. A lost one is not sent again.
-- **Reliable messages** carry what happens once: blows, deaths, animations, doors, items, stages of a boss. They arrive once and in order.
-- **Joining** needs the join key, the same version of the network protocol (now 11) and the same build of the game. A wrong key gets no answer.
+- **Reliable messages** carry what happens once: blows, deaths, animations, effects of attacks, doors, items, stages of a boss. They arrive once and in order.
+- **Joining** needs the join key, the same version of the network protocol (now 12) and the same build of the game. A wrong key gets no answer.
 - **Every message is checked** before it is used: length, ranges, and that classes are the game's own enemy assets. Only the host's word
   counts for enemies, and a player cannot speak for another.
 

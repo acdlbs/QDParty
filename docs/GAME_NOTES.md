@@ -47,6 +47,12 @@ From the game's own class data and test runs with two copies of the game (see [`
 
 - A beam is a Niagara component the enemy or its attack object keeps in a setting (`...Laser`, `...FX`, `...Beam`). Where
   it points is in the component's `OverrideParameters`.
+- Effects that are let off once come from `SpawnSystemAtLocation` and `SpawnSystemAttached`. In a hook on these the frame can be the
+  function's own; the script that called is then in `PreviousFrame()`.
+- An enemy refuses all damage while its spawner's `DisableDamageTillTrapTriggered` is set and it is `InTrapMode` or `bIsAIDisabled`.
+  The Whale King in the Aqua Ruins is one, though he lies in no trap. Joined games switch the AI off, so they have to clear the setting.
+- An enemy in a trap can be hidden and without collision until its own `ActivateTrap` and the animation after it bring it out.
+- To test whether something can be hurt, throw a real weapon at it. Calling `DamageHP` goes around these checks.
 - A player's armour, parry and rings are all applied in the player's own `TryApplyDamage`.
 - When the Queen falls, `CurrentStateIndex` and `SpecialSwordTriggerHP` (below 0 when the special sword has done enough)
   decide what follows: ending 1, her second form, ending 2, or Sipeha. The counter starts over with the second form.

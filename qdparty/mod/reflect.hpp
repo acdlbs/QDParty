@@ -62,6 +62,7 @@ UClass* enemyClass();
 UClass* actorClass();
 UObject* enemyBehind(UObject* o, bool& shot); // the enemy that a part, controller or attack belongs to
 bool flag(UObject* o, const TCHAR* name);
+bool isHidden(UObject* actor);
 std::string pathOf(UObject* o);               // "/Game/.../Name.Name"
 bool setObject(UObject* o, const TCHAR* name, UObject* value);
 std::string textOf(UObject* o, const TCHAR* name); // of a setting that is a text for the player

@@ -7,8 +7,20 @@ players who were down could still move and heal.
 **0.17.0 was played by friends too.** Dying there undid a player's items, levels and beaten boss, and left a hidden boss with its music;
 meal tickets and lit fires were not shared. 0.18.0 mends these.
 
-**0.19.0 has not been played over the internet yet.** Everything below was tried with two to four copies of the game on one PC, mostly by
+**0.18.0 was played by up to three people**, at 75 to 103 ms ping and up to 0.2 % of the packets lost. Only the host could hurt the Whale
+King, a crowned fish was invisible to a joined player, and so was the water of its attack. 0.20.0 mends these.
+
+**0.20.0 has not been played over the internet yet.** Everything below was tried with two to four copies of the game on one PC, mostly by
 scripts that move the players and deal the blows. "Player 2" is a joined player. Some numbers are from earlier versions.
+
+## New in 0.20.0
+
+| | |
+|---|---|
+| Hurting the Whale King | in the Aqua Ruins, with axes thrown by player 2. Before: six throws, no damage. Now: his health went down by the same amount in both games. Thrown weapons only; swung ones take the same path but were not tried |
+| Enemies that lie in wait | the crowned fish, sprung by the host and, in another run, by player 2: it came out in both games and lost health to player 2's axes. The spring was set off by the test, not by walking up to it. Other enemies of this kind use the same code but were not looked at one by one |
+| Effects of enemies' attacks | the crowned fish's gathering water and blast, and the Whale King's splashes, were made in player 2's game too. Checked by the logs, not by eye |
+| Steam names | a player without a `Name` was shown with the Steam name; one with an accent in `Name` arrived whole |
 
 ## New in 0.18.0
 
@@ -94,7 +106,7 @@ scripts that move the players and deal the blows. "Player 2" is a joined player.
 
 ## Not tested
 
-- 0.19.0 over the internet, and either Whale King fought by hand with friends.
+- 0.20.0 over the internet.
 - A play-through to the end.
 - Four players against bosses: with four, only ordinary enemies were tried.
 - The gamepad button for marks, and gamepad buttons in the menu.

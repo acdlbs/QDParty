@@ -286,7 +286,7 @@ class QDParty final : public CppUserModBase {
 public:
     QDParty() {
         ModName = STR("QDParty");
-        ModVersion = STR("0.19.0");
+        ModVersion = STR("0.20.0");
         ModDescription = STR("Co-op for Queen's Domain");
         const Input::Handler::ModifierKeyArray ctrl{Input::ModifierKey::CONTROL};
         register_keydown_event(Input::Key::F5, ctrl, [this] { command = Host; });
@@ -518,7 +518,7 @@ private:
                 mortality.stop();
                 hud.clear();
                 marks.all.clear();
-            } else if (shown == S::Hosting || shown == S::Joined) { shots.start(shown == S::Hosting); throws.start(); hazards.start(shown == S::Hosting); rules.start(shown == S::Hosting); { const auto s = Settings::load(); bossHealth = s.bossHealth; enemyHealth = s.enemyHealth; enemyDamage = s.enemyDamage; world.shareItems = shareItems = shown == S::Hosting && s.shareItems; itemsTold.clear(); helping = -1; showPing = s.showPing; pingKey = wide(s.pingKey); pingPad = wide(s.pingPad); } mortality.start(); world.start(); }
+            } else if (shown == S::Hosting || shown == S::Joined) { shots.start(shown == S::Hosting); throws.start(); beams.start(); hazards.start(shown == S::Hosting); rules.start(shown == S::Hosting); { const auto s = Settings::load(); bossHealth = s.bossHealth; enemyHealth = s.enemyHealth; enemyDamage = s.enemyDamage; world.shareItems = shareItems = shown == S::Hosting && s.shareItems; itemsTold.clear(); helping = -1; showPing = s.showPing; pingKey = wide(s.pingKey); pingPad = wide(s.pingPad); } mortality.start(); world.start(); }
             if (const double d = Settings::testing() ? Settings::load().testDownTime : 0; d > 0) mortality.rule.firstTime = mortality.rule.leastTime = d;
         }
         if (shown != S::Hosting && shown != S::Joined) { hud.small = now < noticeUntil ? notice : std::string{}; if (goingTo >= 0 && game.pawn(now)) goOn(now); return; }
@@ -610,6 +610,7 @@ private:
             for (const auto& s : b.began) { session.send(s.encode(), true); if (Settings::testing()) log("test: beam " + std::to_string(s.id) + " " + s.part + " " + s.asset + " of " + enemies.describe(s.enemy)); }
             for (const auto& s : b.states) session.send(s.encode(), false);
             for (const auto& s : b.ended) session.send(s.encode(), true);
+            for (const auto& s : std::exchange(beams.let, {})) { session.send(s.encode(), true); if (Settings::testing()) log("test: let off " + s.asset + (s.attached ? " on " : " by ") + enemies.describe(s.enemy)); }
         }
         if (me && shown == S::Hosting && qdp::due(nextAnims, now, 1.0 / 30)) for (const auto& a : enemies.animations(now)) {
             session.send(a.encode(), true);
@@ -732,7 +733,7 @@ private:
             line += std::format("; hurt by this game {:.0f}, deaths held back {}, hud drawn {}", localLoss, mortality.held, hud.drawn);
             line += std::format("; shots {}, failed {}, own ones removed {}", shots.count, shots.failed, shots.removed);
             line += std::format("; thrown {}, shown now {}, failed {}, refused {}, slowest {:.0f} ms", throws.count, throws.shown(), throws.failed, throws.refused, throws.longest * 1000);
-            line += std::format("; beams {}, failed {}; hazards {}, failed {}, own ones removed {}; enemies made {}, hidden {}, fights refused {}, brought back {}, own summons removed {}; toughness {:.1f}/{:.1f}, softened {}, damage x{:.2f} ({}), keys refused {}, hits left to players {}, to the host {}, rests held {}, boss resets held {}, rewards {}, lost {}, staggers {}, effects sent {}, added {}, boss ends left to the host {}, fights begun by others {}, items shared {} (had {}, unread {}, not here yet {})", beams.count, beams.failed, hazards.count, hazards.failed, hazards.removed, enemies.made, enemies.hiddenNow, rules.fightsRefused, enemies.returned, enemies.removed, rules.toughness, rules.sturdy, rules.softened, rules.fierce, rules.fiercer, mortality.refused, rules.hitsLeftToPlayers, rules.hitsLeftToHost, rules.restsHeld, rules.resetsHeld, rules.rewards, rules.rewardsLost, enemies.staggers, rules.effectsSent, rules.effectsAdded, rules.killsHeld, enemies.begunHere, world.items, world.owned, world.unread, world.later());
+            line += std::format("; beams {}, failed {}, effects shown {}, made here too {}; hazards {}, failed {}, own ones removed {}; enemies made {}, hidden {}, fights refused {}, brought back {}, own summons removed {}; toughness {:.1f}/{:.1f}, softened {}, damage x{:.2f} ({}), keys refused {}, hits left to players {}, to the host {}, rests held {}, boss resets held {}, rewards {}, lost {}, staggers {}, effects sent {}, added {}, boss ends left to the host {}, fights begun by others {}, items shared {} (had {}, unread {}, not here yet {})", beams.count, beams.failed, beams.burstsShown, beams.burstsOwn, hazards.count, hazards.failed, hazards.removed, enemies.made, enemies.hiddenNow, rules.fightsRefused, enemies.returned, enemies.removed, rules.toughness, rules.sturdy, rules.softened, rules.fierce, rules.fiercer, mortality.refused, rules.hitsLeftToPlayers, rules.hitsLeftToHost, rules.restsHeld, rules.resetsHeld, rules.rewards, rules.rewardsLost, enemies.staggers, rules.effectsSent, rules.effectsAdded, rules.killsHeld, enemies.begunHere, world.items, world.owned, world.unread, world.later());
             if (Settings::testing()) line += std::format("; beams {:.3f} ms a frame", frames ? std::exchange(beamTime, 0) / frames * 1000 : 0);
             line += std::format("; mod {:.2f} ms a frame, longest {:.1f}; {:.0f} frames a second, longest frame {:.0f} ms", frames ? spent / frames * 1000 : 0, longest * 1000, frames / std::max(0.001, now - countedFrom), longestFrame * 1000);
             spent = longest = longestFrame = 0; frames = 0; countedFrom = now;
@@ -1221,6 +1222,7 @@ private:
             if (type == qdp::Msg::HazardStates) { if (const auto s = qdp::HazardStates::decode(r)) hazards.receive(*s); return; }
             if (type == qdp::Msg::BeamBegin) { if (const auto s = qdp::BeamBegin::decode(r)) beams.receive(*s); return; }
             if (type == qdp::Msg::BeamStates) { if (const auto s = qdp::BeamStates::decode(r)) beams.receive(*s); return; }
+            if (type == qdp::Msg::Burst) { if (const auto s = qdp::Burst::decode(r)) beams.receive(*s); return; }
             if (type == qdp::Msg::BeamEnd) { if (const auto s = qdp::BeamEnd::decode(r)) beams.receive(*s); return; }
             if (type == qdp::Msg::HazardEnd) { if (const auto s = qdp::HazardEnd::decode(r)) hazards.receive(*s); return; }
             if (type == qdp::Msg::Summon) { if (const auto s = qdp::Summon::decode(r)) enemies.receive(*s, seconds()); return; }

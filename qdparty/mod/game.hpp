@@ -169,10 +169,10 @@ public:
     struct Stats { int fromHost = 0, matched = 0, unplaced = 0; float firstGap = 0, gap = 0, farthest = 0; uint32_t which = 0; } stats;           // gaps in cm, averages
 private:
     static constexpr float kParts = 90'000; // more than any hit takes
-    struct Track { bool parts = false; Interpolator motion; double heard = 0; double diedAt = -1e9; bool dead = false, killed = false, driven = false; float firstGap = -1, hostHp = 0, hp = -1; HealthView health; uint32_t counted = 0; double sent = 0; std::string hold; float holdRate = 1; int killTries = 0; double nextKill = 0; bool awake = false, boss = false, shownAwake = false; Vec3 at; double lacking = 0, nextSpawn = 0, nextStage = 0; std::optional<float> sword; int spawnTries = 0; RC::Unreal::FWeakObjectPtr enemy; };
+    struct Track { bool parts = false; Interpolator motion; double heard = 0; double diedAt = -1e9; bool dead = false, killed = false, driven = false; float firstGap = -1, hostHp = 0, hp = -1; HealthView health; uint32_t counted = 0; double sent = 0; std::string hold; float holdRate = 1; int killTries = 0; double nextKill = 0; bool awake = false, boss = false, shownAwake = false; Vec3 at; double lacking = 0, nextSpawn = 0, nextStage = 0; std::optional<float> sword; int spawnTries = 0; bool hidden = false, trap = false, guarded = false, untouchable = false, unguarded = false; double hiddenSince = 0, nextTouch = 0; RC::Unreal::FWeakObjectPtr enemy; };
     std::map<uint32_t, RC::Unreal::FWeakObjectPtr> spawners; // and enemies placed in the level without one
     std::map<uint32_t, Track> tracks;
-    struct Seen { RC::Unreal::FWeakObjectPtr enemy; Vec3 pos; std::string montage; float position = 0; bool holding = false; int repeats = 0; double began = 0, told = 0; Vec3 sentAt; float sentYaw = 0, sentHp = -1; double sent = 0, changed = 0; };
+    struct Seen { RC::Unreal::FWeakObjectPtr enemy; Vec3 pos; std::string montage; float position = 0; bool holding = false; int repeats = 0; double began = 0, told = 0; Vec3 sentAt; float sentYaw = 0, sentHp = -1; double sent = 0, changed = 0; int state = 0; };
     RemoteClock clock{1.0 / 30};
     std::vector<EnemyAnim> waiting; // joined: animations whose moment has not come yet
     std::map<uint32_t, Stage> stage, told; // joined: as heard; host: as sent
@@ -198,6 +198,8 @@ private:
     std::map<uint32_t, Waiting> arenaBosses;
     std::map<uint32_t, std::pair<RC::Unreal::FWeakObjectPtr, RC::Unreal::FWeakObjectPtr>> bars; // boss, and the player whose screen has its bar
     void hide(uint32_t id, Hidden& h, bool on);
+    void settle(RC::Unreal::AActor* e, Track& t, double now); // joined: seen, touched and hurt here just as in the host's game
+    static void guardAgain(RC::Unreal::UObject* spawner, Track& t);
     std::map<uint32_t, RC::Unreal::FWeakObjectPtr> summoned; // made while playing without a spawner: only for choosing targets
 };
 
