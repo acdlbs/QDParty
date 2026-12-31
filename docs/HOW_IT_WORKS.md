@@ -14,7 +14,7 @@ Each player runs their own full game. The mod keeps the games alike by sending w
 | What a player throws or shoots | that player's own game: whom it hits, and what it does. The others are sent its path and make the same object, only for show. Every script of that object that is not known to be only for looks is refused, and so is any damage by it |
 | How hard and tough enemies are | the host, by the number of players and its settings |
 | When a boss waiting in an arena begins | the host, by whether any player is inside |
-| Resting | the host allows or refuses it |
+| Resting | the host allows or refuses it: not while a boss is fought, or an enemy is within 12 m of a teammate it is after, or sees them within 30 m |
 | Whether a boss is there at all | the host's game. One that only a joined player's save still has alive is hidden, stays hidden while the host is far away, and its fight does not begin |
 | Doors, levers, lifts, fires to light and targets to hit | whoever opens one tells the others. Something opened is never shut again by a message |
 | Items and chests in the level | each game for itself, or like doors if the host shares items |

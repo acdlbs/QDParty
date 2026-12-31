@@ -284,7 +284,8 @@ class Targeting {
 public:
     ~Targeting() { active = nullptr; }
     struct Player { bool present = false; Vec3 pos; float yaw = 0, health = 0; };
-    bool fighting(int player) const; // is an enemy awake and after this player?
+    struct Chase { float distance = 1e9f; std::string enemy; bool fight = false; };
+    Chase chase(int player) const; // the nearest enemy that is awake and after this player, and whether any of them makes it a fight
     std::function<void(int player, const Hurt& hurt)> onHurt; // an enemy hurt a teammate's body
     void update(Game& game, double now, const std::array<Player, kMaxPlayers>& players, Enemies& enemies, bool choose); // [0] is the host
     void hit(RC::Unreal::UObject* enemy, int player, float share, double now);

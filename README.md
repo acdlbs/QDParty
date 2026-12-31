@@ -83,6 +83,7 @@ The player with the best connection should host. If the host closes the game, th
 | Resting at a checkpoint | Quests, shops, and which bosses your save counts as beaten |
 
 Prefer to share finds? The host can set *Items when you host* to *shared by all* in the menu: what one player finds, everyone gets.
+What enemies drop always stays each player's own.
 
 ### Difficulty
 

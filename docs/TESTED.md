@@ -81,6 +81,7 @@ scripts that move the players and deal the blows. "Player 2" is a joined player.
 | Boss-type attacks (fire puddles, ground attacks, fireballs) | six kinds set off by a test all appeared for player 2 |
 | Enemies a boss summons | one summoned by a test appeared for player 2; an enemy missing in one game is made again |
 | Resting together | one player rests at a checkpoint and the enemies return for everyone (about 410 in both games, spread over frames so that nothing stutters). Refused while a teammate fights. With three players: host and player 3 each rested, all 415 enemies returned in all three games; refused in all when somebody fought |
+| What stops a rest | three copies: refused with an enemy 1 to 2 m from player 2, granted with one 21 m away that did not see them, refused in a boss fight at the other end of the map; asked by player 3, and by the host in the two refused cases |
 | Menus and pickups do not pause the game while playing together | by design, not checked by hand |
 | A co-op save apart from your own | made from your save the first time, then continued. Your own save is only written up to the moment you switch, and is the current one again at the title screen or with *Return to your own save*. Tested with dummy saves |
 | Menu (F9): host, join, invite, choose the save, leave | seen in screenshots, used with real key presses. Gamepad buttons and pasting an invitation are not tried |

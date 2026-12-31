@@ -210,6 +210,7 @@ class QDParty final : public CppUserModBase {
     struct Staged { std::string film, fight; int of = 0; float back = 0, aside = 0, up = 0, near_ = 0, turn = 0; double nextSwing = 0, nextHide = 0; } staged;
     bool stage(const std::string& what) {
         char word[64] = "";
+        if (what == "rest") { rules.restAsked = true; return true; } // as at a checkpoint
         staged.of = 0; // or behind this one of them
         if (std::sscanf(what.c_str(), "film %63s %f %f %f %d", word, &staged.back, &staged.aside, &staged.up, &staged.of) >= 4) { staged.film = word; staged.fight.clear(); return true; }
         if (std::sscanf(what.c_str(), "fight %63s %f %f", word, &staged.near_, &staged.turn) == 3) { staged.fight = word; staged.film.clear(); return true; }
@@ -542,7 +543,7 @@ private:
         rules.toughness = enemies.toughness; rules.sturdy = enemies.sturdy; rules.fierce = enemies.fierce;
         world.shareItems = enemies.sharing;
         if (me && players > 1 && (shown == S::Hosting || (now - joinedAt > 6 && enemies.stats.fromHost)) && now >= noticeUntil) { // once, and again when the host changes it
-            const std::string is = enemies.sharing ? "Items are shared: what one of you finds, everyone gets" : "Items, chests and skills are your own. Doors and shortcuts open for everyone";
+            const std::string is = enemies.sharing ? "Items are shared: what one of you finds, everyone gets. What enemies drop stays your own" : "Items, chests and skills are your own. Doors and shortcuts open for everyone";
             if (is != itemsTold) { itemsTold = is; notice = is; noticeUntil = now + 8; }
         }
         if (me) enemies.showBars(now, me->pos, game.pawn(now));
@@ -860,15 +861,22 @@ private:
 
     // Host: someone rests. Enemies return for everyone, or, while another player is fighting, for no one.
     void rest(int player, uint32_t level, qdp::Vec3 at, double now) {
+        std::string why; // for the log
         bool busy = player != 0 && now - lastHurt < 6;
-        for (int p = 0; p < qdp::kMaxPlayers; ++p) if (p != player && (p == 0 || now - team[static_cast<size_t>(p)].heard < 5)) busy |= targeting.fighting(p);
+        if (busy) why = "; the host was just hurt";
+        for (int p = 0; p < qdp::kMaxPlayers; ++p) if (p != player && (p == 0 || now - team[static_cast<size_t>(p)].heard < 5)) {
+            const auto c = targeting.chase(p);
+            busy |= c.fight;
+            if (!c.enemy.empty()) why += std::format("; {} is after player {}, {:.0f} m away{}", c.enemy, p + 1, c.distance / 100, c.fight ? "" : ", not a fight");
+        }
         if (const auto boss = enemies.bossFight(level)) { // it may be after somebody else just now
+            why += "; a boss is awake";
             const auto me = game.localPlayer(now);
             if (player != 0 && me && !mortality.rule.down() && (me->pos - *boss).length() < 6000) busy = true;
             for (int p = 1; p < qdp::kMaxPlayers; ++p) { auto& t = team[static_cast<size_t>(p)]; if (qdp::Interpolator::Sample at; p != player && now - t.heard < 5 && !t.down && t.motion.sample(t.clock.show(now), at) && (at.pos - *boss).length() < 6000) busy = true; }
         }
         qdp::Rest r{busy ? qdp::Rest::Refused : qdp::Rest::Granted, level, static_cast<uint8_t>(player), at};
-        log("player " + std::to_string(player + 1) + (busy ? " rests, but a teammate is fighting: the enemies stay" : " rests: the enemies return"));
+        log("player " + std::to_string(player + 1) + (busy ? " rests, but a teammate is fighting: the enemies stay" : " rests: the enemies return") + why);
         if (!busy) session.send(r.encode(), true);
         else if (player) session.send(r.encode(), true, player);
         rested(r, now);

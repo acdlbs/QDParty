@@ -2,6 +2,12 @@
 
 Everyone who plays together needs the same version. The section of a version is shown with its release on GitHub and Nexus Mods.
 
+## 0.19.0
+
+- Resting is no longer refused because of an enemy that was left behind. Only an enemy beside a teammate, one that sees them from nearby, or a boss fight stops it.
+- The host's log says which enemy stopped a rest.
+- What enemies drop is always each player's own, also when the host shares items. The message about it now says so.
+
 ## 0.18.0
 
 - Dying no longer costs you items, levels or beaten bosses since your last rest. You still wake at your last checkpoint.

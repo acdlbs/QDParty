@@ -1942,8 +1942,24 @@ void Targeting::affect(UObject* body, const std::vector<Effect>& effects, UObjec
     }
 }
 
-bool Targeting::fighting(int player) const {
-    return std::any_of(choices.begin(), choices.end(), [&](auto& x) { UObject* o = x.second.enemy.Get(); return o && x.second.player == player && flag(o, STR("bAggrod")) && !flag(o, STR("bDead")); });
+// An enemy can stay awake long after everybody ran from it, and come after them through the level without seeing them. A fight is
+// one that is beside the player, or that sees them from not too far away.
+Targeting::Chase Targeting::chase(int player) const {
+    Chase c;
+    auto* them = static_cast<AActor*>((player == 0 ? hostPawn : bodies[static_cast<size_t>(player)]).Get());
+    if (!them) return c;
+    const Vec3 at = toVec(them->K2_GetActorLocation());
+    for (auto& [e, x] : choices) {
+        UObject* o = x.enemy.Get();
+        if (!o || x.player != player || !flag(o, STR("bAggrod")) || flag(o, STR("bDead"))) continue;
+        const Vec3 where = toVec(static_cast<AActor*>(o)->K2_GetActorLocation());
+        if (where.length() < 1) continue; // its part of the map is not loaded
+        const float d = (where - at).length();
+        if (d < 1200) c.fight = true;
+        else if (d < 3000 && !c.fight) if (Call sees(o, STR("Can See Target Player")); sees.run()) c.fight = sees.get<bool>(STR("CanSeePlayer"));
+        if (d < c.distance) { const auto n = o->GetClassPrivate()->GetName(); c.distance = d; c.enemy.assign(n.begin(), n.end()); }
+    }
+    return c;
 }
 
 void Targeting::stop() {
